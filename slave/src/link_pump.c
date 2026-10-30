@@ -266,6 +266,11 @@ static void __not_in_flash_func(par_wait_step)(void) {
     pump_once();
 }
 
+/* CPU colour writes on their way to the chipset's core (parColourDefer()). */
+#define PAR_COLOUR_QUEUE 128u
+static uint32_t par_colour_slot[PAR_COLOUR_QUEUE], par_colour_rv[PAR_COLOUR_QUEUE];
+static volatile uint32_t par_colour_head, par_colour_tail;
+
 void __not_in_flash_func(parSync)(void) {
     if (!par_running || !par_on_cpu_core())
         return;
@@ -273,7 +278,7 @@ void __not_in_flash_func(parSync)(void) {
     __dmb();
     if ((int32_t)(t - par_cpu_slot) > 0)
         par_cpu_slot = t;
-    if (par_dma_slot == t && !par_stop_req) {
+    if (par_dma_slot == t && !par_stop_req && par_colour_tail == par_colour_head) {
         __dmb();
         return;
     }
@@ -282,7 +287,12 @@ void __not_in_flash_func(parSync)(void) {
     prof_c1_syncs++;
 #endif
     par_cpu_parked = 2;
-    while (par_dma_slot != t || par_stop_req)
+    /* frank-amiga: and every colour write queued before (all at slots up
+     * to t): one at slot t itself is applied only after the chipset got
+     * there, and a BPLCON3 write that follows here (bank, LOCT) must not
+     * overtake it (Roots' palette loads: wrong colours on the board). */
+    while (par_dma_slot != t || par_stop_req ||
+           par_colour_tail != par_colour_head)
         par_wait_step();
     par_cpu_parked = 0;
 #ifdef FRANK_PROF
@@ -378,9 +388,6 @@ int __not_in_flash_func(parBeamRead)(uint32_t *vposr, uint32_t *vhposr) {
  * DMA_COLOUR_DEFER): slot, then register << 16 | value. Core 0 applies each
  * when its slots reach it (par_colour_apply(), main.c). Free running
  * positions; the CPU's core writes the head, core 0 the tail. */
-#define PAR_COLOUR_QUEUE 128u
-static uint32_t par_colour_slot[PAR_COLOUR_QUEUE], par_colour_rv[PAR_COLOUR_QUEUE];
-static volatile uint32_t par_colour_head, par_colour_tail;
 
 int __not_in_flash_func(parColourDefer)(unsigned reg, uint16_t value) {
     if (!par_running || !par_on_cpu_core())
@@ -414,6 +421,45 @@ uint32_t __not_in_flash_func(par_colour_apply)(uint32_t slot, uint32_t n) {
     return n;
 }
 
+/* frank-amiga: busy waits. A loop that reads DMACONR, INTREQR or CIA A's
+ * PRA from the same instruction, gets the same value and comes round
+ * within PAR_SPIN_LOOP slots is waiting for the chipset (a blit's end, an
+ * interrupt request, the mouse button): from the third read on the CPU
+ * stalls instead of running the loop again, until the blit's end when it
+ * is known, else PAR_SPIN_SLOTS. Every poll of a 14 MHz 68EC020 cost
+ * host time for nothing (Arte, Roots: up to ~500 polls a frame); the loop
+ * now leaves at most PAR_SPIN_SLOTS (~9 us) late, within the CPU's lead. */
+#define PAR_SPIN_LOOP 16u
+#define PAR_SPIN_SLOTS 32u
+void m68k_use_cycles(int cycles);    /* m68kcpu.c */
+
+void __not_in_flash_func(parSpin)(unsigned reg, unsigned value) {
+    static uint32_t spin_pc, spin_reg, spin_value, spin_t, spin_count;
+    if (!par_running || !par_on_cpu_core())
+        return;
+    const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> omegaCpuShift);
+    if (pc != spin_pc || reg != spin_reg || value != spin_value ||
+        t - spin_t > PAR_SPIN_LOOP) {
+        spin_pc = pc;
+        spin_reg = reg;
+        spin_value = value;
+        spin_count = 0;
+        spin_t = t;
+        return;
+    }
+    spin_t = t;
+    if (++spin_count < 2u)
+        return;
+    uint32_t slots = PAR_SPIN_SLOTS;
+    if (reg == 1u && par_blit_wait) {
+        const int32_t left = (int32_t)(par_blit_until - t);
+        slots = left > 0 ? (uint32_t)left : 0u;
+    }
+    if (slots)
+        m68k_use_cycles((int)(slots << omegaCpuShift));
+}
+
 void __not_in_flash_func(parWrote)(void) {
     if (!par_running || !par_on_cpu_core())
         return;
@@ -434,7 +480,7 @@ int __not_in_flash_func(parSkipSync)(int write, unsigned reg) {
         const unsigned hi = reg >> 8;
         if (!par_blit_free || !par_blit_reg(reg & 0xFFu) || (hi && !par_blit_reg(hi)))
             return 0;
-    } else if (reg == 0x0Eu || reg == 0x0Fu) {
+    } else if (reg == 0x0Eu || reg == 0x0Fu || reg == PAR_REG_CIAA_PRA) {
         /* frank-amiga: INTENAR/INTREQR. The chipset is never past the CPU,
          * so the value is at most PAR_LEAD_SLOTS old: a loop polling for a
          * request sees it a little later, and nothing else could have seen
@@ -557,6 +603,7 @@ static void fs_irq(uint gpio, uint32_t events) {
 
 #ifdef FRANK_PROF
 volatile uint32_t prof_c1_cpu, prof_c1_sync, prof_c1_syncs, prof_c1_lead, prof_c1_pump;
+volatile uint32_t prof_c1_instr;   /* 68k instructions (m68k_loop.S) */
 #endif
 
 void pump_core1_entry(void) {

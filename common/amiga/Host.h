@@ -107,13 +107,14 @@ void hostLineLayout(int first, int ham);
 // writes the row, after every plane set is placed at its own scroll.
 void hostDirectClip(int row, int x0, int x1);
 // frank-amiga AGA: a 16-pixel block of 8 planes (p[0] plane 1, bit 15
-// leftmost) at raster (row, x), drawn in the Lisa mode last given to
+// leftmost) at raster (row, x), `width` raster columns wide (32 LORES, 16
+// HIRES, 8 SUPERHIRES), drawn in the Lisa mode last given to
 // hostDirectAgaMode() (HostRing.h X_MODE word).
-void hostDirectAga(int row, int x, const uint16_t *p);
+void hostDirectAga(int row, int x, int width, const uint16_t *p);
 void hostDirectAgaMode(uint32_t mode);
 #else
-static inline void hostDirectAga(int row, int x, const uint16_t *p) {
-    (void)row; (void)x; (void)p;
+static inline void hostDirectAga(int row, int x, int width, const uint16_t *p) {
+    (void)row; (void)x; (void)width; (void)p;
 }
 static inline void hostDirectAgaMode(uint32_t mode) { (void)mode; }
 static inline void hostDirectClip(int row, int x0, int x1) {

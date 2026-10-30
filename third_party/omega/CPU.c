@@ -13,6 +13,7 @@
 //  with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 #include <stdio.h>
+#include <string.h>
 #include "CPU.h"
 #include "m68k.h"
 
@@ -228,31 +229,85 @@ void checkInterrupt(Chipset_t* chipset){
 
 //Emulator functions
 
-unsigned int cpu_read_byte(unsigned int address){
+#ifdef PICO_BUILD
+#define CPU_READ_HOT(name) __not_in_flash_func(name)
+#else
+#define CPU_READ_HOT(name) name
+#endif
+
+unsigned int CPU_READ_HOT(cpu_read_byte)(unsigned int address){
     
     //If Address > 0xFFFFFF (the low16Meg), then access the BCM2837 chip
     //Not needed if running on a real RaspberryPi. just allow the CPU to access the memory.
     
+#if defined(PICO_BUILD)
+    if (address <= CHIPTOP)
+        return chip_bank[address >> CHIP_BANK_SHIFT][address & 0xFFFFu];
+#endif
+#if defined(PICO_BUILD) && OMEGA_FAST_RAM
+    extern uint32_t fast_ram_size;
+    if (address >= 0x200000u && address - 0x200000u < FAST_RAM_BYTES &&
+        address - 0x200000u < fast_ram_size) {
+        const uint32_t offset = address - 0x200000u;
+        return fast_bank[offset >> CHIP_BANK_SHIFT][offset & 0xFFFFu];
+    }
+#endif
     return chipReadByte(address);
-    
 }
 
-unsigned int cpu_read_word(unsigned int address){
+unsigned int CPU_READ_HOT(cpu_read_word)(unsigned int address){
     
     //If Address > 0xFFFFFF (the low16Meg), then access the BCM2837 chip
     //Not needed if running on a real RaspberryPi. just allow the CPU to access the memory.
     
+#if defined(PICO_BUILD)
+    if (address <= CHIPTOP && (address & 0xFFFFu) <= 0xFFFEu) {
+        uint16_t value;
+        memcpy(&value, chip_bank[address >> CHIP_BANK_SHIFT] + (address & 0xFFFFu), sizeof(value));
+        return __builtin_bswap16(value);
+    }
+#endif
+#if defined(PICO_BUILD) && OMEGA_FAST_RAM
+    extern uint32_t fast_ram_size;
+    if (address >= 0x200000u) {
+        const uint32_t offset = address - 0x200000u;
+        if (offset < FAST_RAM_BYTES && fast_ram_size >= 2u &&
+            offset <= fast_ram_size - 2u && (offset & 0xFFFFu) <= 0xFFFEu) {
+            uint16_t value;
+            memcpy(&value, fast_bank[offset >> CHIP_BANK_SHIFT] + (offset & 0xFFFFu), sizeof(value));
+            return __builtin_bswap16(value);
+        }
+    }
+#endif
     return chipReadWord(address);
-    
 }
 
-unsigned int cpu_read_long(unsigned int address){
+unsigned int CPU_READ_HOT(cpu_read_long)(unsigned int address){
     
     //If Address > 0xFFFFFF (the low16Meg), then access the BCM2837 chip
     //Not needed if running on a real RaspberryPi. just allow the CPU to access the memory.
     
+#if defined(PICO_BUILD)
+    if (address <= CHIPTOP && (address & 0xFFFFu) <= 0xFFFCu) {
+        uint32_t value;
+        memcpy(&value, chip_bank[address >> CHIP_BANK_SHIFT] + (address & 0xFFFFu), sizeof(value));
+        return __builtin_bswap32(value);
+    }
+#endif
+#if defined(PICO_BUILD) && OMEGA_FAST_RAM
+    extern uint32_t fast_ram_size;
+    if (address >= 0x200000u) {
+        const uint32_t offset = address - 0x200000u;
+        if (offset < FAST_RAM_BYTES && fast_ram_size >= 4u &&
+            offset <= fast_ram_size - 4u &&
+            (offset & 0xFFFFu) <= 0xFFFCu) {
+            uint32_t value;
+            memcpy(&value, fast_bank[offset >> CHIP_BANK_SHIFT] + (offset & 0xFFFFu), sizeof(value));
+            return __builtin_bswap32(value);
+        }
+    }
+#endif
     return chipReadLong(address);
-    
 }
 
 

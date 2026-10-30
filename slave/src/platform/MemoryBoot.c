@@ -20,6 +20,7 @@
 // Memory.c's state.
 extern uint8_t *chip_ram;
 uint8_t *chip_bank[CHIP_BANKS];
+uint8_t *fast_bank[FAST_RAM_BANKS];
 #ifdef CHIP_BANK_PROFILE
 uint32_t chip_bank_hits[CHIP_BANKS];
 #endif
@@ -72,12 +73,17 @@ static void bank_alias(uint32_t bank, uint8_t *mem) {
     for (uint32_t b = bank; b < CHIP_BANKS; b += CHIP_REAL_BANKS) {
         chip_bank[b] = mem;
         chip_fetch_page[b] = mem;
+        cpu_ram_page[b] = mem;
     }
 }
 
 static void memory_init_banks(void) {
     for (uint32_t b = 0; b < CHIP_BANKS; ++b)
         chip_bank[b] = chip_ram + ((b % CHIP_REAL_BANKS) << CHIP_BANK_SHIFT);
+    for (uint32_t b = 0; b < FAST_RAM_BANKS; ++b) {
+        fast_bank[b] = chip_ram + 0x200000u + (b << CHIP_BANK_SHIFT);
+        fast_ram_page_heat[b] = 0;
+    }
 #ifndef CHIP_SRAM_FIRST
 #define CHIP_SRAM_FIRST 0u
 #endif
@@ -90,39 +96,74 @@ static void memory_init_banks(void) {
 }
 
 #if CHIP_SRAM_BANKS
-/* Promote chip RAM bank `bank` into the SRAM slot now holding `victim`:
- * the victim's contents go home to PSRAM, the bank's come into SRAM, and the
- * bank table and the CPU's fetch pages follow. Core 0 only, between slices
- * (nothing else touches chip RAM). ~7 ms: 64 KB each way through PSRAM. */
-static void bank_swap(uint32_t slot, uint32_t bank) {
+static uint8_t *page_home(uint32_t page) {
+    if (page < CHIP_BANKS)
+        return chip_ram + (page << CHIP_BANK_SHIFT);
+    return chip_ram + 0x200000u + ((page - CHIP_BANKS) << CHIP_BANK_SHIFT);
+}
+
+static void page_map(uint32_t page, uint8_t *memory) {
+    if (page < CHIP_BANKS) {
+        bank_alias(page, memory);
+    } else {
+        const uint32_t fast_page = page - CHIP_BANKS;
+        fast_bank[fast_page] = memory;
+        chip_fetch_page[0x20u + fast_page] = memory;
+        cpu_ram_page[0x20u + fast_page] = memory;
+    }
+}
+
+/* Promote a 64 KB chip or Fast RAM page into SRAM. Core 0 only, between
+ * slices; the victim's current contents are written back to PSRAM. */
+static void bank_swap(uint32_t slot, uint32_t page) {
     const uint32_t victim = sram_owner[slot];
-    uint8_t *victim_home = chip_ram + (victim << CHIP_BANK_SHIFT);
-    uint8_t *bank_home = chip_ram + (bank << CHIP_BANK_SHIFT);
+    uint8_t *victim_home = page_home(victim);
+    uint8_t *bank_home = page_home(page);
     memcpy(victim_home, sram_chip[slot], 0x10000u);
     memcpy(sram_chip[slot], bank_home, 0x10000u);
-    bank_alias(victim, victim_home);
-    bank_alias(bank, sram_chip[slot]);
-    sram_owner[slot] = (uint8_t)bank;
+    page_map(victim, victim_home);
+    page_map(page, sram_chip[slot]);
+    sram_owner[slot] = (uint8_t)page;
 }
 #endif
 
-/* Bank heat, sampled once per frame by the caller (main.c): where the CPU
- * runs and where the chipset's DMA points. Every BANK_PERIOD frames the
- * hottest PSRAM bank replaces the coolest SRAM one if it is clearly hotter. */
+/* Heat includes the CPU's PC/SP and Fast RAM data accesses, plus chipset DMA.
+ * Every BANK_PERIOD frames the hottest PSRAM page may replace an SRAM page. */
 #define BANK_PERIOD 50u
-static uint32_t bank_heat[CHIP_BANKS];
+static uint32_t bank_heat[CHIP_BANKS + FAST_RAM_BANKS];
 uint32_t chip_bank_swaps;
 
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
 #if CHIP_SRAM_BANKS
     static uint32_t frames;
-    for (int i = 0; i < n; ++i)
-        bank_heat[((addrs[i] & CHIPTOP) >> CHIP_BANK_SHIFT) % CHIP_REAL_BANKS] += weights[i];
+    static uint32_t fast_heat_last[FAST_RAM_BANKS];
+    for (int i = 0; i < n; ++i) {
+        const uint32_t address = addrs[i];
+        uint32_t page;
+        if (fast_ram_size >= FAST_RAM_BYTES &&
+            address >= 0x200000u && address < 0x400000u) {
+            page = CHIP_BANKS + ((address - 0x200000u) >> CHIP_BANK_SHIFT);
+        } else {
+            page = ((address & CHIPTOP) >> CHIP_BANK_SHIFT) % CHIP_REAL_BANKS;
+        }
+        bank_heat[page] += weights[i];
+    }
+    if (fast_ram_size >= FAST_RAM_BYTES) {
+        for (uint32_t b = 0; b < FAST_RAM_BANKS; ++b) {
+            const uint32_t heat = fast_ram_page_heat[b];
+            bank_heat[CHIP_BANKS + b] += heat - fast_heat_last[b];
+            fast_heat_last[b] = heat;
+        }
+    }
     if (++frames < BANK_PERIOD)
         return;
     frames = 0;
     uint32_t hot = 0, hot_heat = 0, cool_slot = 0, cool_heat = ~0u;
-    for (uint32_t b = 0; b < CHIP_REAL_BANKS; ++b) {
+    const uint32_t page_end = CHIP_BANKS +
+        (fast_ram_size >= FAST_RAM_BYTES ? FAST_RAM_BANKS : 0u);
+    for (uint32_t b = 0; b < page_end; ++b) {
+        if (b < CHIP_BANKS && b >= CHIP_REAL_BANKS)
+            continue;
         bool in_sram = false;
         for (uint32_t s = 0; s < CHIP_SRAM_BANKS; ++s) {
             if (sram_owner[s] == b) {
@@ -135,9 +176,7 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
     /* Hysteresis: only when the newcomer is clearly hotter. */
     if (hot_heat > cool_heat + cool_heat / 2u + BANK_PERIOD) {
 #ifdef FRANK_PARALLEL
-        /* The CPU reads chip RAM through the bank table: stopped meanwhile
-         * (between instructions or waiting inside one; fetches look the
-         * page up each time). */
+        /* The CPU reads through the page tables: stop it before remapping. */
         if (par_stop(false)) {
             bank_swap(cool_slot, hot);
             chip_bank_swaps++;
@@ -148,7 +187,7 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
         chip_bank_swaps++;
 #endif
     }
-    for (uint32_t b = 0; b < CHIP_BANKS; ++b)
+    for (uint32_t b = 0; b < page_end; ++b)
         bank_heat[b] >>= 1;             /* decay: recent frames count most */
 #else
     (void)addrs; (void)weights; (void)n;
@@ -164,12 +203,20 @@ static void memory_map_pages(void) {
     for (uint32_t p = 0; p < PAGE_COUNT; ++p) {
         const uint32_t a = p << PAGE_SHIFT;
         const uint8_t *mem = NULL;
+        uint8_t *ram = NULL;
         if (a <= CHIPTOP) {
-            mem = chip_bank[a >> CHIP_BANK_SHIFT];
+            mem = ram = chip_bank[a >> CHIP_BANK_SHIFT];
         } else if (a - 0xC00000u < slow_ram_size) {
-            mem = slow_ram + (a - 0xC00000u);
+            mem = ram = slow_ram + (a - 0xC00000u);
         } else if (a - 0x200000u < fast_ram_size) {
-            mem = chip_ram + a;     // Fast RAM follows chip RAM in PSRAM
+            const uint32_t offset = a - 0x200000u;
+            mem = ram = offset < FAST_RAM_BYTES
+                ? fast_bank[offset >> CHIP_BANK_SHIFT]
+                : chip_ram + a;
+#if OMEGA_RTG
+            if (a >= vram_from)
+                ram = NULL;     // the card's VRAM: writes are watched
+#endif
         } else if (a >= 0xE00000u && a < 0xE80000u && ext_rom_base) {
             mem = ext_rom_base + (a - 0xE00000u);
         } else if (a >= 0xF80000u && rom_base) {
@@ -178,6 +225,7 @@ static void memory_map_pages(void) {
             mem = rom_base + offset;
         }
         chip_fetch_page[p] = mem;
+        cpu_ram_page[p] = ram;
     }
 }
 

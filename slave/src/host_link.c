@@ -83,7 +83,8 @@ enum {
     EV_LAYOUT,      // first raster column reference (bits 4..15), HAM (bit 16)
     EV_CLIP,        // + 1 word: x0 | x1 << 16 (raster columns); row (bits 4..12)
     // frank-amiga AGA:
-    EV_AGA,         // + 4 words: planes 1/2, 3/4, 5/6, 7/8; row, x, flags
+    EV_AGA,         // + count, then 4 words a block (planes 1/2, 3/4, 5/6,
+                    // 7/8): a run of blocks; row, first x, flags
     EV_AGA_MODE,    // + 1 word: the Lisa mode of the blocks that follow (X_MODE)
 };
 #define EV_HAM (1u << 23)
@@ -608,7 +609,8 @@ static uint32_t c1_aga_mode;
 static int aga_mode_row = -1;
 static uint32_t aga_mode_sent = ~0u;
 
-static void c1AgaBlock(int row, int x, const uint32_t *planes, uint32_t ev) {
+static void c1AgaBlocks(int row, int x, uint32_t count, const uint32_t *planes,
+                        uint32_t ev) {
     hostDirectSyncPalette();
     const uint32_t mode = c1_aga_mode;
     if (row != aga_mode_row || mode != aga_mode_sent) {
@@ -625,12 +627,19 @@ static void c1AgaBlock(int row, int x, const uint32_t *planes, uint32_t ev) {
     const uint32_t words = (X_MODE_PLANES(mode) + 1u) / 2u;
     const int width = 32 >> X_MODE_RES(mode);
     const uint32_t n = words ? words : 1u;
-    uint32_t *out = runAppend(MSG_HEADER(MSG_AGA, row, 0, ham ? 1 : 0) | dpf |
-                              MSG_AGA_WORDS_BITS(n), x, width, n);
-    for (uint32_t i = 0; i < n; ++i) {
-        out[i] = planes[i];
-        host_row_hash = hostMix(host_row_hash, out[i]);
+    const uint32_t header = MSG_HEADER(MSG_AGA, row, 0, ham ? 1 : 0) | dpf |
+                            MSG_AGA_WORDS_BITS(n);
+    uint32_t h = host_row_hash;
+    for (uint32_t b = 0; b < count; ++b, planes += 4, x += width) {
+        host_row_hash = h;
+        uint32_t *out = runAppend(header, x, width, n);
+        h = host_row_hash;
+        for (uint32_t i = 0; i < n; ++i) {
+            out[i] = planes[i];
+            h = hostMix(h, planes[i]);
+        }
     }
+    host_row_hash = h;
 }
 
 // Core 1: the row's horizontal display window (hostDirectClip()), inside
@@ -807,8 +816,25 @@ static inline uint32_t evqRoom(uint32_t head) {
     return EVQ_WORDS - (head - evq_tail_seen);
 }
 
+// frank-amiga AGA: the run of blocks being collected in one EV_AGA record
+// (hostDirectAga()): reserved for AGA_RUN_MAX blocks, committed with the
+// blocks it got when any other record is reserved.
+#define AGA_RUN_MAX 16u
+static uint32_t *aga_open;
+static uint32_t aga_open_count, aga_open_key;
+static int aga_open_next_x;
+
+static inline void evqCommit(uint32_t n);
+static void __attribute__((noinline)) agaRunClose(void) {
+    aga_open[1] = aga_open_count;
+    aga_open = NULL;
+    evqCommit(2u + 4u * aga_open_count);
+}
+
 // Core 0: room for an n-word record; returns where to write it.
 static inline uint32_t *evqReserve(uint32_t n) {
+    if (aga_open)
+        agaRunClose();
     uint32_t head = evq_head;
     uint32_t slot = head % EVQ_WORDS;
     const uint32_t need = slot + n > EVQ_WORDS ? EVQ_WORDS - slot + n : n;
@@ -879,14 +905,28 @@ void hostDirectLores(int row, int x, uint16_t p1, uint16_t p2, uint16_t p3,
 
 // frank-amiga AGA: a block of 8 planes (bit 15 leftmost), at the Lisa mode
 // last given to hostDirectAgaMode().
-void hostDirectAga(int row, int x, const uint16_t *p) {
-    uint32_t *e = evqReserve(5);
-    e[0] = EV_AGA | (uint32_t)row << 4 | (uint32_t)x << 13 | evBlockFlags();
-    e[1] = p[0] | (uint32_t)p[1] << 16;
-    e[2] = p[2] | (uint32_t)p[3] << 16;
-    e[3] = p[4] | (uint32_t)p[5] << 16;
-    e[4] = p[6] | (uint32_t)p[7] << 16;
-    evqCommit(5);
+// Blocks that continue the open run (same row and flags, next column) join
+// its record: one record a run instead of one a block.
+void hostDirectAga(int row, int x, int width, const uint16_t *p) {
+    const uint32_t key = (uint32_t)row << 4 | evBlockFlags();
+    uint32_t *d;
+    if (aga_open && key == aga_open_key && x == aga_open_next_x &&
+        aga_open_count < AGA_RUN_MAX) {
+        d = aga_open + 2u + 4u * aga_open_count;
+    } else {
+        uint32_t *e = evqReserve(2u + 4u * AGA_RUN_MAX);   // closes a run
+        e[0] = EV_AGA | key | (uint32_t)x << 13;
+        aga_open = e;
+        aga_open_key = key;
+        aga_open_count = 0;
+        d = e + 2;
+    }
+    d[0] = p[0] | (uint32_t)p[1] << 16;
+    d[1] = p[2] | (uint32_t)p[3] << 16;
+    d[2] = p[4] | (uint32_t)p[5] << 16;
+    d[3] = p[6] | (uint32_t)p[7] << 16;
+    aga_open_count++;
+    aga_open_next_x = x + width;
 }
 
 void hostDirectAgaMode(uint32_t mode) {
@@ -1085,8 +1125,8 @@ static bool host_events_drain_locked(uint32_t budget) {
             n = 2;
             break;
         case EV_AGA:
-            c1AgaBlock((int)(h >> 4 & 0x1ffu), (int)(h >> 13 & 0x3ffu), &e[1], h);
-            n = 5;
+            c1AgaBlocks((int)(h >> 4 & 0x1ffu), (int)(h >> 13 & 0x3ffu), e[1], &e[2], h);
+            n = 2u + 4u * e[1];
             break;
         case EV_AGA_MODE:
             c1_aga_mode = e[1];

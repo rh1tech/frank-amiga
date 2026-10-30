@@ -53,6 +53,16 @@ void parSync(void);
 // wait for the chipset (parSkipSync()); a write that does makes the CPU's
 // shortcuts invalid until the chipset has run on (parWrote()).
 int parSkipSync(int write, unsigned reg);
+// Not a custom register: CIA A's PRA read (Memory.c chipReadByte()).
+#define PAR_REG_CIAA_PRA 0x1000u
+// frank-amiga: a read of DMACONR, INTREQR or CIA A's PRA returned `value`;
+// the same read from the same instruction with the same value in a loop of
+// a few slots is a wait: the CPU stalls (parSpin(), link_pump.c).
+void parSpin(unsigned reg, unsigned value);
+#define DMA_SPIN(reg, value) do { \
+        if ((reg) == 1u || (reg) == 0x0Fu || (reg) == PAR_REG_CIAA_PRA) \
+            parSpin((reg), (value)); \
+    } while (0)
 void parWrote(void);
 // VPOSR/VHPOSR at the CPU's slot without waiting (slave link_pump.c).
 int parBeamRead(uint32_t *vposr, uint32_t *vhposr);
@@ -65,9 +75,16 @@ int parBeamRead(uint32_t *vposr, uint32_t *vhposr);
 // sees depends on when it lands); 0 if it must go the synced way (queue
 // full, not the CPU's core).
 int parColourDefer(unsigned reg, uint16_t value);
+#ifndef FRANK_COLOUR_DEFER
+/* Off: on an A1200 it left Arte's kaleidoscope in the last scene's colours
+ * (written as if LOCT were set), not understood yet; on an A500 it is right. */
+#define DMA_COLOUR_DEFER(reg, value) 0
+#else
 #define DMA_COLOUR_DEFER(reg, value) \
     ((reg) - 0xC0u < 32u && parColourDefer((reg), (uint16_t)(value)))
+#endif
 #else
+#define DMA_SPIN(reg, value) ((void)0)
 #define DMA_COLOUR_DEFER(reg, value) 0
 #define DMA_CATCH_UP() do { if (dmaInCpu) dmaCatchUp(); } while (0)
 #define DMA_CATCH_UP_REG(write, reg) DMA_CATCH_UP()

@@ -77,6 +77,12 @@ void ChipsetInit(){
     // DENISEID: Lisa (AGA) answers $F8; OCS Denise has no such register
     // (the old value stays).
     chipset.deniseid = omegaAga ? 0x00F8 : 15;
+    // Lisa's reset values: PF2OF 3 (PF2 at colour 8, as OCS) and the sprite
+    // colour banks at 16 (ESPRM = OSPRM = 1): OCS programs never set them.
+    if (omegaAga) {
+        chipset.bplcon3 = 0x0C00;
+        internal.bplcon4 = 0x0011;
+    }
     chipset.dmaconr = 0;
     chipset.copcon = 0;
     chipset.cop1lc = 0;
@@ -865,10 +871,14 @@ void bplcon1(uint16_t value){
 void bplcon2(uint16_t value){
     frankRegLogAga("BPLCON2", value);
     chipset.bplcon2 = value;
+    if (omegaAga)
+        dmaLineStateDirty = 1;   // the Lisa mode (DMA.c agaModeCur)
 }
 void bplcon3(uint16_t value){
     frankRegLogAga("BPLCON3", value);
     chipset.bplcon3 = value;
+    if (omegaAga)
+        dmaLineStateDirty = 1;
 }
 
 void bpl1mod(uint16_t value){
@@ -880,6 +890,7 @@ void bpl2mod(uint16_t value){
 void bplcon4(uint16_t value){
     frankRegLogAga("BPLCON4", value);
     internal.bplcon4 = value;
+    dmaLineStateDirty = 1;
 }
 
 void bpl1dat(uint16_t value){

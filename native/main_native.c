@@ -87,9 +87,63 @@ int screenHeight = 200;
 // instruction PCs; when the CPU first runs below 0x400 (a crash into the
 // vectors) they are printed, disassembled.
 static unsigned pcRing[4096], pcRingPos;
+#include <dlfcn.h>
+// OMEGA_OPHIST=<from>:<to>: counts the instructions executed over those
+// frames by Musashi handler (and by 64 KB page of PC) and prints the top.
+static void opHist(unsigned pc) {
+    extern unsigned long native_frame_counter;
+    extern void (*m68ki_instruction_jump_table[0x10000])(void);
+    static long from = -2, to;
+    static unsigned long *count, pages[256], total;
+    if (from == -2) {
+        const char *e = getenv("OMEGA_OPHIST");
+        from = -1;
+        if (e && sscanf(e, "%ld:%ld", &from, &to) == 2)
+            count = calloc(0x10000, sizeof *count);
+    }
+    if (from < 0 || (long)native_frame_counter < from) return;
+    if ((long)native_frame_counter >= to) {
+        // by handler
+        typedef struct { void *f; unsigned long n; unsigned op; } H;
+        static H h[4096]; int nh = 0;
+        for (unsigned op = 0; op < 0x10000; ++op) {
+            if (!count[op]) continue;
+            void *f = (void *)m68ki_instruction_jump_table[op];
+            int k = 0;
+            while (k < nh && h[k].f != f) ++k;
+            if (k == nh) { h[nh].f = f; h[nh].n = 0; h[nh].op = op; ++nh; }
+            h[k].n += count[op];
+        }
+        for (int i = 0; i < nh; ++i)
+            for (int j = i + 1; j < nh; ++j)
+                if (h[j].n > h[i].n) { H t = h[i]; h[i] = h[j]; h[j] = t; }
+        printf("OPHIST frames %ld-%ld: %lu instructions, %.0f a frame\n", from, to,
+               total, (double)total / (double)(to - from));
+        unsigned long acc = 0;
+        for (int i = 0; i < nh && i < 80; ++i) {
+            Dl_info d; const char *name = "?";
+            if (dladdr(h[i].f, &d) && d.dli_sname) name = d.dli_sname;
+            acc += h[i].n;
+            printf("  %5.2f%% %5.1f%%  %-28s (e.g. %04x)\n", 100.0 * h[i].n / total,
+                   100.0 * acc / total, name, h[i].op);
+        }
+        printf("  PC pages:");
+        for (int p = 0; p < 256; ++p)
+            if (pages[p] * 50 > total) printf(" %02x0000 %.1f%%", p, 100.0 * pages[p] / total);
+        printf("\n");
+        from = -1;
+        return;
+    }
+    const unsigned op = (unsigned)low16Meg[pc] << 8 | low16Meg[pc + 1];
+    count[op]++;
+    pages[pc >> 16]++;
+    total++;
+}
+
 void frankPcRing(unsigned pc) {
     static int done;
     pc &= 0xFFFFFFu;
+    opHist(pc);
     {   // OMEGA_TRACE_FROM=<vbl>[:<count>]: from that frame, every instruction
         // as it executes (disassembled then, for self-decrypting code), outside
         // OMEGA_TRACE_SKIP=<lo>-<hi> (e.g. a trace handler).

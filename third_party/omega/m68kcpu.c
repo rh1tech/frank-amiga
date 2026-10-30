@@ -652,6 +652,9 @@ void m68k_set_cpu_type(unsigned int cpu_type)
 /* Execute some instructions until we use up num_cycles clock cycles */
 /* ASG: removed per-instruction interrupt checks */
 static int m68k_execute_running(int num_cycles);
+#ifdef FRANK_ASM_CPU
+#include "../../slave/src/cpu/m68k_asm.h"
+#endif
 
 /* The main loop calls this every few DMA slots. Idle screens leave the CPU
    in STOP, so that case returns before any register is saved; the
@@ -681,8 +684,33 @@ int m68k_execute(int num_cycles)
 		CPU_INT_CYCLES = 0;
 		return num_cycles;
 	}
+#ifdef FRANK_ASM_CPU
+	return m68k_asm_run(num_cycles);   /* slave/src/cpu/m68k_loop.S */
+#else
 	return m68k_execute_running(num_cycles);
+#endif
 }
+
+#ifdef FRANK_ASM_CPU
+/* frank-amiga: what the assembly loop (slave/src/cpu/m68k_loop.S) leaves
+   to C. */
+void m68k_asm_check_interrupts(void)
+{
+	m68ki_check_interrupts();
+}
+
+void m68k_asm_trace(void)
+{
+	m68ki_exception_trace();
+}
+
+unsigned int m68k_asm_prefetch(unsigned int address)
+{
+	CPU_PREF_ADDR = address;
+	CPU_PREF_DATA = m68k_read_immediate_32(ADDRESS_68K(address));
+	return CPU_PREF_DATA;
+}
+#endif
 
 static int __attribute__((noinline)) m68k_execute_running(int num_cycles)
 {
@@ -778,6 +806,13 @@ int m68k_cycles_run(void)
 int m68k_cycles_remaining(void)
 {
 	return GET_CYCLES();
+}
+
+/* frank-amiga: the CPU stalls `cycles` (a busy wait, slave link_pump.c
+   parSpin()): they count as run in the current instruction. */
+void m68k_use_cycles(int cycles)
+{
+	USE_CYCLES(cycles);
 }
 
 /* Change the timeslice */

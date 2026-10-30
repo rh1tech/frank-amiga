@@ -24,11 +24,13 @@
 #include "../omega/DMA.h"
 #include "../omega/Gayle.h"
 #include "../omega/KickSmash.h"
+#include "../omega/Floppy.h"
 #include <string.h>
 #include <stdint.h>
 
 // ── PSRAM region base pointers (set up by MemoryBoot.c) ───────────────────
 uint8_t *chip_ram;          // PSRAM + PSRAM_CHIPRAM_OFFSET
+volatile uint32_t fast_ram_page_heat[FAST_RAM_BANKS];
 
 // Fast RAM, once autoconfig has placed it at 0x200000 (MemoryBoot.c): it
 // follows chip RAM in PSRAM, so chip_ram[a] is its byte too. 0: none. The
@@ -47,6 +49,18 @@ uint8_t *slow_ram;
 uint32_t slow_ram_size;
 #define IN_SLOW_RAM(a) ((a) - 0xC00000u < slow_ram_size)
 #define SLOW(a) (&slow_ram[(a) - 0xC00000u])
+
+static inline uint8_t *fast_ram_ptr(uint32_t address) {
+#ifdef PICO_BUILD
+    const uint32_t offset = address - 0x200000u;
+    if (offset < FAST_RAM_BYTES) {
+        const uint32_t page = offset >> CHIP_BANK_SHIFT;
+        uint8_t *memory = fast_bank[page];
+        return memory + (offset & 0xFFFFu);
+    }
+#endif
+    return chip_ram + address;
+}
 
 #if OMEGA_RTG
 uint32_t vram_from = 0xFFFFFFFFu;
@@ -82,6 +96,35 @@ static inline void ram_write_word(uint8_t *p, uint16_t v) {
 static inline void ram_write_long(uint8_t *p, uint32_t v) {
     v = __builtin_bswap32(v);
     memcpy(p, &v, sizeof(v));
+}
+
+static inline uint16_t fast_read_word(uint32_t address) {
+    if (((address - 0x200000u) & 0xFFFFu) <= 0xFFFEu)
+        return ram_read_word(fast_ram_ptr(address));
+    return (uint16_t)(*fast_ram_ptr(address) << 8 |
+                      *fast_ram_ptr(address + 1u));
+}
+static inline uint32_t fast_read_long(uint32_t address) {
+    if (((address - 0x200000u) & 0xFFFFu) <= 0xFFFCu)
+        return ram_read_long(fast_ram_ptr(address));
+    return (uint32_t)fast_read_word(address) << 16 |
+           fast_read_word(address + 2u);
+}
+static inline void fast_write_word(uint32_t address, uint16_t value) {
+    if (((address - 0x200000u) & 0xFFFFu) <= 0xFFFEu) {
+        ram_write_word(fast_ram_ptr(address), value);
+        return;
+    }
+    *fast_ram_ptr(address) = (uint8_t)(value >> 8);
+    *fast_ram_ptr(address + 1u) = (uint8_t)value;
+}
+static inline void fast_write_long(uint32_t address, uint32_t value) {
+    if (((address - 0x200000u) & 0xFFFFu) <= 0xFFFCu) {
+        ram_write_long(fast_ram_ptr(address), value);
+        return;
+    }
+    fast_write_word(address, (uint16_t)(value >> 16));
+    fast_write_word(address + 2u, (uint16_t)value);
 }
 
 // frank-amiga: chip RAM lives in 64 KB banks (chip_bank[], Memory.h), some
@@ -127,6 +170,7 @@ static inline const uint8_t *rom_ptr(uint32_t amiga_addr) {
 #define PAGE_SHIFT 16
 #define PAGE_COUNT (0x1000000u >> PAGE_SHIFT)
 const uint8_t *chip_fetch_page[PAGE_COUNT];
+uint8_t *cpu_ram_page[PAGE_COUNT];
 
 // Host pointer for a 68000 address in plain memory, or NULL.
 static inline const uint8_t *fetch_ptr(uint32_t address) {
@@ -181,7 +225,7 @@ static inline int beam_read(uint32_t *vp, uint32_t *vh) {
 unsigned int chipReadByte(unsigned int address) {
     // Chip RAM is by far the most common target; test it first.
     if (address <= CHIPTOP) return *chip_ptr(address);
-    if (IN_FAST_RAM(address)) return chip_ram[address];
+    if (IN_FAST_RAM(address)) return *fast_ram_ptr(address);
     if (IN_SLOW_RAM(address)) return *SLOW(address);
     // ROM
     if (address >= 0xF80000u) {
@@ -203,7 +247,11 @@ unsigned int chipReadByte(unsigned int address) {
         DMA_CATCH_UP_REG(0, off >> 1);
         debugChipAddress = off;
         if (off >= 32u) return 0;
-        return getChipReg8[off]();
+        {
+            const unsigned int v = getChipReg8[off]();
+            DMA_SPIN(off >> 1, v);
+            return v;
+        }
     }
     // Gayle/IDE
     if (address > 0xD9FFFFu) return readGayleB(address);
@@ -211,6 +259,18 @@ unsigned int chipReadByte(unsigned int address) {
     if (address > 0xBFFFFFu)
         return in_custom_mirror(address) ? chipReadByte(custom_mirror(address)) : 0;
     // CIA A
+#ifdef FRANK_PARALLEL
+    // frank-amiga: CIA A's PRA (mouse buttons, joystick fire, the selected
+    // drive's status) without waiting for the chipset: what floppyState()
+    // would make it, written nowhere, at most PAR_LEAD_SLOTS old as for
+    // INTREQR. Main loops poll the left button (Roots: ~480 reads a frame,
+    // each a handoff between the cores).
+    if (address == 0xBFE001u && parSkipSync(0, PAR_REG_CIAA_PRA)) {
+        const unsigned int v = (CIAA.pra & 0xC3u) | df[driveSelected].pra;
+        DMA_SPIN(PAR_REG_CIAA_PRA, v);
+        return v;
+    }
+#endif
     if (address >= 0xBFD000u && address < 0xC00000u) DMA_CATCH_UP();
     if (address >= 0xBFE001u) return CIARead(&CIAA, (address - 0xBFE001u) >> 8);
     // CIA B
@@ -223,7 +283,7 @@ unsigned int chipReadByte(unsigned int address) {
 // ── chipReadWord ─────────────────────────────────────────────────────────
 unsigned int chipReadWord(unsigned int address) {
     if (address <= CHIPTOP) return chip_read_word(address);
-    if (IN_FAST_RAM(address)) return ram_read_word(&chip_ram[address]);
+    if (IN_FAST_RAM(address)) return fast_read_word(address);
     if (IN_SLOW_RAM(address)) return ram_read_word(SLOW(address));
     // ROM
     if (address > 0xF7FFFFu) {
@@ -248,7 +308,11 @@ unsigned int chipReadWord(unsigned int address) {
             return chipset.deniseid;
         }
         debugChipAddress = off;
-        return getChipReg16[off]();
+        {
+            const unsigned int v = getChipReg16[off]();
+            DMA_SPIN(off, v);
+            return v;
+        }
     }
     // Gayle/IDE
     if (address > 0xD9FFFFu) return readGayle(address);
@@ -267,7 +331,7 @@ unsigned int chipReadWord(unsigned int address) {
 // ── chipReadLong ─────────────────────────────────────────────────────────
 unsigned int chipReadLong(unsigned int address) {
     if (address <= CHIPTOP) return chip_read_long(address);
-    if (IN_FAST_RAM(address)) return ram_read_long(&chip_ram[address]);
+    if (IN_FAST_RAM(address)) return fast_read_long(address);
     if (IN_SLOW_RAM(address)) return ram_read_long(SLOW(address));
     // ROM (and the KickSmash ROM switcher's messages: omega/KickSmash.c)
     if (address > 0xF7FFFFu) {
@@ -322,7 +386,7 @@ void chipWriteByte(unsigned int address, unsigned int value) {
         if (IN_VRAM(address))
             memory_vram_write(address, value, 1);
         else
-            chip_ram[address] = (uint8_t)value;
+            *fast_ram_ptr(address) = (uint8_t)value;
         return;
     }
     if (address >= 0xF80000u) return;  // ROM: no-op
@@ -371,7 +435,7 @@ void chipWriteWord(unsigned int address, unsigned int value) {
         if (IN_VRAM(address))
             memory_vram_write(address, value, 2);
         else
-            ram_write_word(&chip_ram[address], (uint16_t)value);
+            fast_write_word(address, (uint16_t)value);
         return;
     }
     if (address >= 0xF80000u) return;
@@ -419,7 +483,7 @@ void chipWriteLong(unsigned int address, unsigned int value) {
         if (IN_VRAM(address))
             memory_vram_write(address, value, 4);
         else
-            ram_write_long(&chip_ram[address], value);
+            fast_write_long(address, value);
         return;
     }
     if (address >= 0xF80000u) return;

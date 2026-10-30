@@ -52,8 +52,12 @@ extern unsigned char low16Meg[16777216];
 // CPU access goes through chip_ptr() / CHIPW(); addresses wrap at CHIPTOP.
 #define CHIP_BANK_SHIFT 16u
 #define CHIP_BANKS ((CHIPTOP + 1u) >> CHIP_BANK_SHIFT)
+#define FAST_RAM_BYTES 0x200000u
+#define FAST_RAM_BANKS (FAST_RAM_BYTES >> CHIP_BANK_SHIFT)
 #ifdef PICO_BUILD
 extern uint8_t *chip_bank[CHIP_BANKS];
+extern uint8_t *fast_bank[FAST_RAM_BANKS];
+extern volatile uint32_t fast_ram_page_heat[FAST_RAM_BANKS];
 #ifdef CHIP_BANK_PROFILE
 extern uint32_t chip_bank_hits[CHIP_BANKS];
 #endif
@@ -113,6 +117,63 @@ unsigned int chipFetchWord(unsigned int address);
 unsigned int chipFetchLong(unsigned int address);
 
 #ifdef PICO_BUILD
+// frank-amiga: host address of each 64 KB page of RAM (chip, slow, Fast),
+// NULL elsewhere (ROM: KickSmash watches its reads; registers): the CPU's
+// data reads and writes go straight there (cpu_rd*/cpu_wr*, m68kconf.h).
+extern uint8_t *cpu_ram_page[0x100];
+unsigned int cpu_read_byte(unsigned int address);
+unsigned int cpu_read_word(unsigned int address);
+unsigned int cpu_read_long(unsigned int address);
+void cpu_write_byte(unsigned int address, unsigned int value);
+void cpu_write_word(unsigned int address, unsigned int value);
+void cpu_write_long(unsigned int address, unsigned int value);
+// Addresses are the CPU's 24 bits (ADDRESS_68K()).
+static inline unsigned int cpu_rd8(unsigned int a) {
+    const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    return p ? p[a & 0xFFFFu] : cpu_read_byte(a);
+}
+static inline unsigned int cpu_rd16(unsigned int a) {
+    const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    if (p && (a & 0xFFFFu) <= 0xFFFEu) {
+        uint16_t v;
+        __builtin_memcpy(&v, p + (a & 0xFFFFu), 2);
+        return __builtin_bswap16(v);
+    }
+    return cpu_read_word(a);
+}
+static inline unsigned int cpu_rd32(unsigned int a) {
+    const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    if (p && (a & 0xFFFFu) <= 0xFFFCu) {
+        uint32_t v;
+        __builtin_memcpy(&v, p + (a & 0xFFFFu), 4);
+        return __builtin_bswap32(v);
+    }
+    return cpu_read_long(a);
+}
+static inline void cpu_wr8(unsigned int a, unsigned int v) {
+    uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    if (p) { p[a & 0xFFFFu] = (uint8_t)v; return; }
+    cpu_write_byte(a, v);
+}
+static inline void cpu_wr16(unsigned int a, unsigned int v) {
+    uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    if (p && (a & 0xFFFFu) <= 0xFFFEu) {
+        const uint16_t w = __builtin_bswap16((uint16_t)v);
+        __builtin_memcpy(p + (a & 0xFFFFu), &w, 2);
+        return;
+    }
+    cpu_write_word(a, v);
+}
+static inline void cpu_wr32(unsigned int a, unsigned int v) {
+    uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    if (p && (a & 0xFFFFu) <= 0xFFFCu) {
+        const uint32_t w = __builtin_bswap32(v);
+        __builtin_memcpy(p + (a & 0xFFFFu), &w, 4);
+        return;
+    }
+    cpu_write_long(a, v);
+}
+
 // Host address of each 64 KB page of plain memory, NULL elsewhere (see
 // Memory.c). chipFetchLongInline() reads code through it without a call;
 // Musashi's prefetch uses it (m68kconf.h).

@@ -169,9 +169,13 @@ static void pace(void) {
 
 /* Where chip RAM is in use this frame, for the SRAM bank promotion. */
 static void sample_banks(void) {
-    uint32_t a[12], w[12];
+    uint32_t a[20], w[20];
     int n = 0;
     a[n] = m68k_get_reg(NULL, M68K_REG_PC); w[n++] = 8;
+    a[n] = m68k_get_reg(NULL, M68K_REG_SP); w[n++] = 4;
+    for (int reg = M68K_REG_A0; reg <= M68K_REG_A6; ++reg) {
+        a[n] = m68k_get_reg(NULL, (m68k_register_t)reg); w[n++] = 4;
+    }
     const int planes = (chipset.bplcon0 >> 12) & 7;
     const uint32_t *bpl = &chipset.bpl1pt;
     for (int i = 0; i < planes && i < 6; ++i) { a[n] = bpl[i]; w[n++] = 4; }
@@ -371,6 +375,9 @@ static void __not_in_flash_func(emulation_loop)(void) {
             if (n < PAR_MIN_RUN && !par_cpu_parked && !par_stop_req)
                 n = 0;
             if (!n) {
+                /* Colour writes due at this slot (the CPU may wait for
+                 * them, parSync()). */
+                par_colour_apply(par_dma_slot, 0);
                 /* Waiting for the CPU: build messages meanwhile. */
                 const uint32_t c0 = DWT_CYCCNT;
                 upload_core0_hold();
@@ -480,6 +487,9 @@ static void __not_in_flash_func(emulation_loop)(void) {
             {
                 const uint32_t fr = f - last_frames ? f - last_frames : 1u;
                 static uint32_t evq_w0, evq_u0;
+                extern volatile uint32_t prof_c1_instr;
+                printf("prof 68k instr/frame %lu; ", (unsigned long)(prof_c1_instr / fr));
+                prof_c1_instr = 0;
                 printf("prof evq waits %lu (%lu us)/frame; kcyc/frame: c0 dma %lu wait-cpu %lu | c1 cpu %lu (sync waits %lu, %lu syncs) lead-wait %lu pump %lu\n",
                        (unsigned long)((host_evq_waits - evq_w0) / fr), (unsigned long)((host_evq_wait_us - evq_u0) / fr),
                        (unsigned long)(prof_c0_dma / fr / 1000u), (unsigned long)(prof_c0_wait_cpu / fr / 1000u),

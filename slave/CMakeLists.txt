@@ -42,6 +42,8 @@ add_executable(frank-amiga-slave
     src/link_pump.c
     src/upload.c
     src/savestate.c
+    src/cpu/m68k_loop.S
+    src/cpu/m68k_asm.c
     ${REPO_ROOT}/common/amiga/Collision.c
     src/platform/Memory.c
     src/platform/MemoryBoot.c
@@ -72,6 +74,7 @@ target_compile_definitions(frank-amiga-slave PRIVATE ${FRANK_DEFINITIONS}
     OMEGA_HOT_OPCODES_IN_RAM=1
     CHIP_SRAM_BANKS=4u           # four 64 KB chip RAM banks in SRAM (promoted)
     FRANK_PARALLEL=1             # 68000 on core 1, chipset on core 0 (parallel.h)
+    FRANK_ASM_CPU=1              # the instruction loop in Thumb-2 (src/cpu/m68k_loop.S)
     ${FRANK_EXTRA_DEFS}
     OMEGA_CPU_SLICE_SLOTS=8
     RING_WORDS=7000u             # ~28 KB: core 1 fills it itself (host_link.c)

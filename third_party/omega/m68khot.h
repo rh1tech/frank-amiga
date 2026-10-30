@@ -83,4 +83,60 @@ void __not_in_flash_func(m68k_op_subq_16_d)(void);
 void __not_in_flash_func(m68k_op_subq_8_di)(void);
 void __not_in_flash_func(m68k_op_swap_32)(void);
 
+
+/* frank-amiga: an A1200's 68EC020 running Sanity's Roots (native opcode
+   histogram, OMEGA_OPHIST): its hottest handlers not listed above, 40 % of
+   its instructions, ran from flash through the XIP cache that its Fast RAM
+   code and data share. */
+void __not_in_flash_func(m68k_op_or_32_er_ix)(void);
+void __not_in_flash_func(m68k_op_move_32_d_ix)(void);
+void __not_in_flash_func(m68k_op_bcs_8)(void);
+void __not_in_flash_func(m68k_op_tst_8_di)(void);
+void __not_in_flash_func(m68k_op_move_16_d_di)(void);
+void __not_in_flash_func(m68k_op_movea_32_pi)(void);
+void __not_in_flash_func(m68k_op_jsr_32_ai)(void);
+void __not_in_flash_func(m68k_op_jmp_32_al)(void);
+void __not_in_flash_func(m68k_op_move_32_pd_a)(void);
+void __not_in_flash_func(m68k_op_cmp_32_i)(void);
+void __not_in_flash_func(m68k_op_andi_16_d)(void);
+void __not_in_flash_func(m68k_op_add_32_er_a)(void);
+void __not_in_flash_func(m68k_op_move_16_d_ix)(void);
+void __not_in_flash_func(m68k_op_addx_16_rr)(void);
+void __not_in_flash_func(m68k_op_move_32_d_d)(void);
+void __not_in_flash_func(m68k_op_adda_16_d)(void);
+void __not_in_flash_func(m68k_op_bcc_8)(void);
+void __not_in_flash_func(m68k_op_addx_32_rr)(void);
+void __not_in_flash_func(m68k_op_move_32_d_ai)(void);
+void __not_in_flash_func(m68k_op_add_32_er_pi)(void);
+void __not_in_flash_func(m68k_op_add_16_er_pi)(void);
+void __not_in_flash_func(m68k_op_add_8_er_d)(void);
+void __not_in_flash_func(m68k_op_lsl_32_s)(void);
+void __not_in_flash_func(m68k_op_subq_32_d)(void);
+void __not_in_flash_func(m68k_op_adda_32_d)(void);
+void __not_in_flash_func(m68k_op_lsr_16_s)(void);
+void __not_in_flash_func(m68k_op_bpl_8)(void);
+void __not_in_flash_func(m68k_op_neg_32_d)(void);
+void __not_in_flash_func(m68k_op_movem_32_er_ai)(void);
+void __not_in_flash_func(m68k_op_divu_16_d)(void);
+void __not_in_flash_func(m68k_op_bcc_16)(void);
+void __not_in_flash_func(m68k_op_bmi_8)(void);
+void __not_in_flash_func(m68k_op_not_16_d)(void);
+void __not_in_flash_func(m68k_op_movea_32_d)(void);
+void __not_in_flash_func(m68k_op_move_16_pi_d)(void);
+void __not_in_flash_func(m68k_op_or_16_re_di)(void);
+void __not_in_flash_func(m68k_op_eor_16_d)(void);
+void __not_in_flash_func(m68k_op_subi_32_d)(void);
+void __not_in_flash_func(m68k_op_bfset_32_ix)(void);
+void __not_in_flash_func(m68k_op_btst_8_s_ai)(void);
+void __not_in_flash_func(m68k_op_cmp_16_i)(void);
+void __not_in_flash_func(m68k_op_neg_16_d)(void);
+void __not_in_flash_func(m68k_op_or_32_er_pi)(void);
+void __not_in_flash_func(m68k_op_lsl_8_s)(void);
+void __not_in_flash_func(m68k_op_move_16_ai_d)(void);
+void __not_in_flash_func(m68k_op_add_32_er_di)(void);
+void __not_in_flash_func(m68k_op_add_16_er_ix)(void);
+void __not_in_flash_func(m68k_op_move_8_d_d)(void);
+void __not_in_flash_func(m68k_op_bfset_32_ai)(void);
+void __not_in_flash_func(m68k_op_clr_8_d)(void);
+
 #endif /* M68KHOT__HEADER */

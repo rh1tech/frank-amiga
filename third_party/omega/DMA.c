@@ -644,7 +644,7 @@ static inline int fetchStart(void) {
     return (chipset.bplcon0 & 0x8000) ? chipset.ddfstrt : (chipset.ddfstrt & ~7);
 }
 
-static void markBitplaneFetched(unsigned plane) {
+static inline void markBitplaneFetched(unsigned plane) {
     uint8_t planeMask = (uint8_t)(1u << (plane - 1));
     bitplaneLine.fetchedMask |= planeMask;
 }
@@ -897,8 +897,10 @@ static int agaRes;              // 0 LORES, 1 HIRES, 2 SUPERHIRES
 static uint16_t agaData[8][4] __attribute__((aligned(8)));  // the unit's words, per plane
 static uint32_t agaModeSent = ~0u;
 
+// BPLCON0's plane count (BPU, BPU3); bitplaneMask is that many low bits.
 static inline int agaPlanes(void) {
-    return __builtin_popcount((unsigned)internal.bitplaneMask);
+    const int n = ((chipset.bplcon0 >> 12) & 7) | ((chipset.bplcon0 >> 1) & 8);
+    return n > 8 ? 8 : n;
 }
 
 // The Lisa mode of the blocks (HostRing.h X_MODE).
@@ -912,14 +914,18 @@ static inline uint32_t agaModeWord(void) {
            (uint32_t)((chipset.bplcon3 >> 10) & 7u) << 16;
 }
 
+// The mode as of the line state (dmaUpdateLineState(); BPLCON0/2/3/4
+// writes make it dirty on an AGA machine).
+static uint32_t agaModeCur;
+
 // One 16-pixel block of up to 8 planes to the host, at the current mode.
-static void aga_block(int row, int x, const uint16_t *p) {
-    const uint32_t mode = agaModeWord();
+static void aga_block(int row, int x, int width, const uint16_t *p) {
+    const uint32_t mode = agaModeCur;
     if (mode != agaModeSent) {
         agaModeSent = mode;
         hostDirectAgaMode(mode);
     }
-    hostDirectAga(row, x, p);
+    hostDirectAga(row, x, width, p);
 }
 
 // BPLCON1 PF1 delay in raster columns: AGA's 6-bit lores delay (PF1H2-7)
@@ -1028,7 +1034,7 @@ static void __attribute__((noinline)) agaUnitDone(void) {
         for (int n = 0; n < 8; ++n)
             p[n] = (mask >> n) & 1u ? agaData[n][w] : 0;
         if (host.rasterX > -width)
-            aga_block(row, host.rasterX, p);
+            aga_block(row, host.rasterX, width, p);
         host.rasterX += width;
     }
 }
@@ -1222,6 +1228,8 @@ static void dmaUpdateLineState(void) {
                           omegaDdfUpperOverscan(chipset.ddfstop);
     lineRowRotation = omegaDdfRowRotation(chipset.ddfstrt, chipset.ddfstop);
     lineAga = lineBitplaneWindow && agaLineWanted();
+    if (omegaAga)
+        agaModeCur = agaModeWord();
 
     if (lineAga) {
         // frank-amiga AGA: raster columns are placed against LORES 0x38
@@ -2716,7 +2724,7 @@ static inline void loresPlane1Fetch(void){
         if (omegaAga) {
             const uint16_t p[8] = { chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat,
                                     chipset.bpl4dat, chipset.bpl5dat, chipset.bpl6dat, 0, 0 };
-            aga_block(host.rasterRow, host.rasterX, p);
+            aga_block(host.rasterRow, host.rasterX, 32, p);
         } else
         hostDirectLoresFast(host.rasterRow, host.rasterX, chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat, chipset.bpl4dat, chipset.bpl5dat, chipset.bpl6dat, chipset.bplcon0 & 0x800);
     } else {
@@ -2882,7 +2890,7 @@ static inline void hiresPlane1Fetch(void){
         if (omegaAga) {
             const uint16_t p[8] = { chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat,
                                     chipset.bpl4dat, 0, 0, 0, 0 };
-            aga_block(raster_row, host.rasterX, p);
+            aga_block(raster_row, host.rasterX, 16, p);
         } else
         hostDirectHiresFast(raster_row, host.rasterX, chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat, chipset.bpl4dat);
     } else {

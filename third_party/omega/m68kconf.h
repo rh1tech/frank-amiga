@@ -186,9 +186,16 @@ void frankPcRing(unsigned pc);
 #include "Memory.h"
 #include "CPU.h"
 
+#ifdef PICO_BUILD
+/* frank-amiga: RAM straight through the page table (Memory.h). */
+#define m68k_read_memory_8(A) cpu_rd8(A)
+#define m68k_read_memory_16(A) cpu_rd16(A)
+#define m68k_read_memory_32(A) cpu_rd32(A)
+#else
 #define m68k_read_memory_8(A) cpu_read_byte(A)
 #define m68k_read_memory_16(A) cpu_read_word(A)
 #define m68k_read_memory_32(A) cpu_read_long(A)
+#endif
 
 #ifdef PICO_BUILD
 #define m68k_read_immediate_16(A) chipFetchWord(A)
@@ -210,9 +217,15 @@ static inline unsigned int cpu_pcrel_long(unsigned int a) { return cpu_read_long
 #define m68k_read_disassembler_16(A) cpu_read_word_dasm(A)
 #define m68k_read_disassembler_32(A) cpu_read_long_dasm(A)
 
+#ifdef PICO_BUILD
+#define m68k_write_memory_8(A, V) cpu_wr8(A, V)
+#define m68k_write_memory_16(A, V) cpu_wr16(A, V)
+#define m68k_write_memory_32(A, V) cpu_wr32(A, V)
+#else
 #define m68k_write_memory_8(A, V) cpu_write_byte(A, V)
 #define m68k_write_memory_16(A, V) cpu_write_word(A, V)
 #define m68k_write_memory_32(A, V) cpu_write_long(A, V)
+#endif
 
 
 /* ======================================================================== */

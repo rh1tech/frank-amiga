@@ -129,6 +129,29 @@ static void expansionWrite(unsigned int address, uint8_t value){
 int extRomPresent;
 #define IN_EXT_ROM(a) (extRomPresent && (a) >= 0xE00000u && (a) < 0xE80000u)
 
+
+// frank-amiga: OMEGA_REGCOUNT=<from>:<to> counts the CPU's custom register
+// accesses by register over those frames and prints them at <to>.
+static void regCount(unsigned reg, int write) {
+    extern unsigned long native_frame_counter;
+    static long from = -2, to;
+    static unsigned long n[2][256];
+    if (from == -2) {
+        const char *e = getenv("OMEGA_REGCOUNT");
+        from = -1;
+        if (e) sscanf(e, "%ld:%ld", &from, &to);
+    }
+    if (from < 0 || (long)native_frame_counter < from) return;
+    if ((long)native_frame_counter >= to) {
+        printf("REGCOUNT frames %ld-%ld (per frame):\n", from, to);
+        for (int w = 0; w < 2; ++w)
+            for (int r = 0; r < 256; ++r)
+                if (n[w][r]) printf("  %s %-8s(%d) %lu\n", w ? "W" : "R", r == 250 ? "CIAA" : r == 251 ? "CIAB" : r >= 200 && r < 216 ? "CIAAreg" : regNames[r], r, n[w][r] / (unsigned long)(to - from));
+        from = -1;
+        return;
+    }
+    n[write][reg & 255]++;
+}
 unsigned int chipReadByte(unsigned int address){
     if (IN_EXT_ROM(address))
         return low16Meg[address];
@@ -159,6 +182,7 @@ unsigned int chipReadByte(unsigned int address){
         debugChipAddress = address;
         if (address >= 32)
             return 0;
+        regCount(address >> 1, 0);
         return getChipReg8[address]();
     }
     
@@ -192,12 +216,14 @@ unsigned int chipReadByte(unsigned int address){
                 return result;
             }
         }
+        regCount(200 + (address & 15), 0);
         return CIARead(&CIAA,address);
     }
 
     //CIA B
     if(address>=0xBFD000){
         address = (address - 0xBFD000) >> 8;
+        regCount(251, 0);
         return CIARead(&CIAB,address);
     }
 
@@ -256,6 +282,7 @@ unsigned int chipReadWord(unsigned int address){
             return chipset.deniseid;    // the only read only register up that high is DeniseID...
         }
         debugChipAddress = address;
+        regCount(address, 0);
         return getChipReg16[address]();
         //return ChipsetRead(&chipset, address);
     }
@@ -338,6 +365,7 @@ unsigned int chipReadLong(unsigned int address){
         if (address >= 16u)
             return 0;
         debugChipAddress = address;
+        regCount(address, 0);
         return getChipReg32[address]();
     }
     
@@ -468,7 +496,7 @@ void chipWriteByte(unsigned int address,unsigned int value){
     //CIA A
     if(address>=0xBFE001){
         address = (address - 0xBFE001) >> 8;
-        CIAWrite(&CIAA,address,value);return;
+        regCount(250, 1); CIAWrite(&CIAA,address,value);return;
     }
     
     //CIA B
@@ -481,7 +509,7 @@ void chipWriteByte(unsigned int address,unsigned int value){
                    value, CIAA.pra, df[0].hasDisk, df[0].idMode, pc, ++ciab_prb_count);
             fflush(stdout);
         }
-        CIAWrite(&CIAB,address,value);return;
+        regCount(251, 1); CIAWrite(&CIAB,address,value);return;
     }
     
     //CIA A - weird ROM 3 thing...
@@ -589,6 +617,7 @@ void chipWriteWord(unsigned int address,unsigned int value){
         debugChipAddress = address;    // used for debugging to identify the register being called
         debugChipValue = value;
         dmaIdleCacheValid = 0;
+        regCount(address, 1);
         putChipReg16[address](value);
         return;
     }

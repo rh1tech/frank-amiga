@@ -329,17 +329,19 @@ static void C1_FUNC(c1Record)(int y, int x0, int x1);
 // value's plane bits back together.
 static uint8_t dpf_lut1[64], dpf_lut2[64], dpf_comp[2][64], dpf_comp6[2][64];
 static uint8_t dpf_spf[64];
-static void C1_FUNC(dpfTables)(void) {
+// frank-amiga AGA: PF2's colours start at `off` (BPLCON3 PF2OF; 8 as OCS).
+static uint32_t c1_dpf_off = 8, dpf_tables_off = ~0u;
+static void C1_FUNC(dpfTables)(uint32_t off) {
     for (int v = 0; v < 64; ++v) {
         const uint8_t a = (uint8_t)((v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4));
         const uint8_t b = (uint8_t)(((v >> 1) & 1) | ((v >> 2) & 2) | ((v >> 3) & 4));
         dpf_lut1[v] = a;
         dpf_lut2[v] = (uint8_t)(b << 3);
-        dpf_comp6[0][v] = a ? a : (b ? (uint8_t)(8u + b) : 0);
-        dpf_comp6[1][v] = b ? (uint8_t)(8u + b) : a;
+        dpf_comp6[0][v] = a ? a : (b ? (uint8_t)(off + b) : 0);
+        dpf_comp6[1][v] = b ? (uint8_t)(off + b) : a;
         const uint8_t pa = (uint8_t)(v & 7), pb = (uint8_t)(v >> 3);
-        dpf_comp[0][v] = pa ? pa : (pb ? (uint8_t)(8u + pb) : 0);
-        dpf_comp[1][v] = pb ? (uint8_t)(8u + pb) : pa;
+        dpf_comp[0][v] = pa ? pa : (pb ? (uint8_t)(off + pb) : 0);
+        dpf_comp[1][v] = pb ? (uint8_t)(off + pb) : pa;
         dpf_spf[v] = (uint8_t)((pa & 1) | (pb & 1) << 1 | (pa & 2) << 1 |
                                (pb & 2) << 2 | (pa & 4) << 2 | (pb & 4) << 3);
     }
@@ -396,10 +398,10 @@ static inline int C1_FUNC(dpfClip)(int x, int width, int *end) {
 
 static void C1_FUNC(dpfPlace)(int y, int image_x, const uint8_t *pixels,
                               int width) {
-    static bool ready;
-    if (!ready) {
-        dpfTables();
-        ready = true;
+    if (c1_dpf_off != dpf_tables_off) {
+        dpfFlush();   // a buffered row keeps the offset it was drawn with
+        dpfTables(c1_dpf_off);
+        dpf_tables_off = c1_dpf_off;
     }
     if (y != dpf_y)
         dpfFlush();
@@ -600,7 +602,7 @@ static void C1_FUNC(c1AgaBlocks)(int row, int x, const uint32_t *w, int count,
     const uint32_t mode = c1_aga_mode;
     const uint32_t planes = X_MODE_PLANES(mode);
     const int res = (int)X_MODE_RES(mode);
-    const uint32_t xor = ham ? 0u : X_MODE_BPLAM(mode) * 0x01010101u;
+    const uint32_t xor = ham || c1_dpf_block ? 0u : X_MODE_BPLAM(mode) * 0x01010101u;
     const uint32_t pmask = (planes >= 8 ? 0xffu : (1u << planes) - 1u) * 0x01010101u;
     c1_row_mode = (uint8_t)((ham && planes >= 7 ? DVI_ROW_HAM8 : 0u) |
                             ((mode & X_MODE_EHB) ? DVI_ROW_EHB : 0u));
@@ -997,7 +999,14 @@ static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t 
         case MSG_AGA: {
             const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
             const uint32_t words = MSG_AGA_WORDS(header);
-            c1_dpf_block = false;   // (AGA dual playfield: not yet)
+            // Dual playfield with up to 6 planes (OCS programs on an AGA
+            // machine): the OCS playfield split, PF2 at BPLCON3's PF2OF.
+            // (4+4-plane AGA dual playfield: not yet.)
+            c1_dpf_block = (header & MSG_RUN_DPF) && X_MODE_PLANES(c1_aga_mode) <= 6u;
+            if (c1_dpf_block) {
+                const uint32_t o = X_MODE_PF2OF(c1_aga_mode);
+                c1_dpf_off = o ? 1u << o : 0u;
+            }
             c1AgaBlocks(row, x, &msg[1], count, words, (header >> 23) & 1u);
             length = 1 + words * (uint32_t)count;
             break;
