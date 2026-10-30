@@ -18,6 +18,7 @@
 #define M68K_OFF_STOPPED   176
 #define M68K_OFF_PREF_ADDR 180
 #define M68K_OFF_PREF_DATA 184
+#define M68K_OFF_TRACING   188
 
 #ifndef __ASSEMBLER__
 /* Runs instructions for num_cycles CPU cycles (m68k_execute()'s loop);

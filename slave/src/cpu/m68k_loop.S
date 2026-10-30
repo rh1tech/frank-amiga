@@ -13,18 +13,24 @@
  * murmgenesis' m68k_core_opt.S.
  *
  * Per instruction, as the C loop:
- *   m68ki_tracing = T1;
- *   a deferred interrupt is taken (m68k_set_irq_deferred());
+ *   m68ki_tracing = T1 (in the CPU struct: m68kcpu.h);
  *   PPC = PC; IR = the word at PC from the 32-bit prefetch (pref_addr,
  *   pref_data: Copylock relies on it), PC += 2;
  *   the handler runs; its cycles are used (a 68000 register shift by an
  *   immediate count adds the count: bit 0 of the table entry);
+ *   the trace exception if m68ki_tracing is set;
+ * while cycles remain. Every PUBLISH_CYCLES or more (not per instruction:
+ * the shared globals cost the loop a third of its time in Roots' precalc):
  *   par_cpu_slot = par_cpu_base + ((par_cpu_odd + initial - remaining)
- *                  >> omegaCpuShift);
- *   the trace exception if T1 was set;
- * while cycles remain.
+ *                  >> omegaCpuShift) for the chipset's core (parallel.h),
+ *   and a deferred interrupt is taken (m68k_set_irq_deferred(); the C
+ *   loop took it before the next instruction: now up to PUBLISH_CYCLES
+ *   later, within the CPU's lead over the chipset). m68k_execute() takes
+ *   one before the slice.
  */
 #include "m68k_asm.h"
+
+#define PUBLISH_CYCLES 16
 
     .syntax unified
     .cpu cortex-m33
@@ -38,63 +44,73 @@
  *   r4  &m68ki_cpu                r8  m68ki_handler_ptrs
  *   r5  &m68ki_remaining_cycles   r9  m68ki_handler_cycles
  *   r6  m68ki_opcode_block        r10 chip_fetch_page
- *   r7  m68ki_opcode_blocks       r11 this instruction's cycles */
+ *   r7  m68ki_opcode_blocks       r11 this instruction's cycles
+ * Stack: [sp] remaining cycles at or below which to publish next,
+ *   [sp+4] par_cpu_odd, [sp+8] par_cpu_base, [sp+12] omegaCpuShift
+ *   (fixed during a slice; the initial count is not: m68k_end_timeslice()
+ *   lowers it when an instruction raises an interrupt, and a slot from the
+ *   old one ran the chipset past the CPU, which then waited for it in
+ *   parSync() forever). */
 m68k_asm_run:
     push    {r4-r11, lr}
-    sub     sp, sp, #4              @ 8-byte aligned stack for the calls
+    sub     sp, sp, #20             @ 8-byte aligned stack for the calls
     ldr     r4, =m68ki_cpu
     ldr     r5, =m68ki_remaining_cycles
-    /* SET_CYCLES(n); initial = n; USE_CYCLES(int_cycles); int_cycles = 0 */
     ldr     r2, =m68ki_initial_cycles
     str     r0, [r2]
+    ldr     r1, =par_cpu_odd
+    ldr     r1, [r1]
+    str     r1, [sp, #4]
+    ldr     r1, =par_cpu_base
+    ldr     r1, [r1]
+    str     r1, [sp, #8]
+    ldr     r1, =omegaCpuShift
+    ldr     r1, [r1]
+    str     r1, [sp, #12]
+    /* SET_CYCLES(n); USE_CYCLES(int_cycles); int_cycles = 0 */
     ldr     r1, [r4, #M68K_OFF_INT_CYCLES]
     subs    r0, r0, r1
     str     r0, [r5]
     movs    r1, #0
     str     r1, [r4, #M68K_OFF_INT_CYCLES]
+    subs    r0, r0, #PUBLISH_CYCLES
+    str     r0, [sp]
     ldr     r6, =m68ki_opcode_block
     ldr     r7, =m68ki_opcode_blocks
     ldr     r8, =m68ki_handler_ptrs
     ldr     r9, =m68ki_handler_cycles
     ldr     r10, =chip_fetch_page
-    movs    r1, #0
-    str     r1, [sp]
 
 .Lloop:
-    /* m68ki_trace_t1() */
-    ldr     r0, [r4, #M68K_OFF_T1_FLAG]
-    ldr     r1, =m68ki_tracing
-    str     r0, [r1]
-    /* A deferred interrupt, at the instruction boundary */
-    ldr     r1, =m68ki_irq_deferred
-    ldr     r0, [r1]
-    cmp     r0, #0
-    bne     .Lirq
-.Lirq_done:
-    /* PPC = PC; the opcode from the prefetched long */
+    /* Loads issued ahead of their use: the M33 stalls an instruction that
+     * uses a load's result right away, and the loop is mostly loads. */
     ldr     r0, [r4, #M68K_OFF_PC]
-    str     r0, [r4, #M68K_OFF_PPC]
-    bic     r1, r0, #3
     ldr     r2, [r4, #M68K_OFF_PREF_ADDR]
+    ldr     r3, [r4, #M68K_OFF_T1_FLAG]
+    bic     r1, r0, #3
+    /* PPC = PC; m68ki_trace_t1() */
+    str     r0, [r4, #M68K_OFF_PPC]
+    str     r3, [r4, #M68K_OFF_TRACING]
+    /* the opcode from the prefetched long */
     cmp     r1, r2
     bne     .Lprefetch
     ldr     r2, [r4, #M68K_OFF_PREF_DATA]
 .Lhave_pref:
+    add     r1, r0, #2
     tst     r0, #2
     ite     ne
     uxthne  r3, r2                  @ pc & 2: the low half
     lsreq   r3, r2, #16
-    adds    r0, r0, #2
-    str     r0, [r4, #M68K_OFF_PC]
-    str     r3, [r4, #M68K_OFF_IR]
+    str     r1, [r4, #M68K_OFF_PC]
     /* index = opcode_blocks[opcode_block[ir >> 6]][ir & 63] */
     lsrs    r1, r3, #6
-    ldrb    r1, [r6, r1]
     and     r2, r3, #63
+    ldrb    r1, [r6, r1]
+    str     r3, [r4, #M68K_OFF_IR]
     add     r1, r2, r1, lsl #6
     ldrh    r1, [r7, r1, lsl #1]
-    ldrb    r11, [r9, r1]
     ldr     r2, [r8, r1, lsl #2]
+    ldrb    r11, [r9, r1]
     tst     r11, #1
     bne     .Lshift_cycles
 .Lcycles_done:
@@ -105,40 +121,19 @@ m68k_asm_run:
     str     r1, [r0]
 #endif
     blx     r2
-    /* USE_CYCLES(cycles) */
+    /* USE_CYCLES(cycles); m68ki_exception_if_trace() */
     ldr     r0, [r5]
+    ldr     r1, [r4, #M68K_OFF_TRACING]
+    ldr     r2, [sp]                @ the publish threshold
     subs    r0, r0, r11
     str     r0, [r5]
-    /* Publish every four instructions; synchronized register accesses
-     * publish their exact slot in parSync(). */
-    ldr     r1, [sp]
-    adds    r1, r1, #1
-    str     r1, [sp]
-    tst     r1, #3
-    bne     .Lslot_done
-    /* The CPU's slot for the chipset's core (parallel.h) */
-    ldr     r1, =m68ki_initial_cycles
-    ldr     r1, [r1]
-    ldr     r2, =par_cpu_odd
-    ldr     r2, [r2]
-    add     r1, r1, r2
-    subs    r1, r1, r0
-    ldr     r2, =omegaCpuShift
-    ldr     r2, [r2]
-    lsrs    r1, r1, r2
-    ldr     r2, =par_cpu_base
-    ldr     r2, [r2]
-    add     r1, r1, r2
-    ldr     r2, =par_cpu_slot
-    str     r1, [r2]
-.Lslot_done:
-    /* m68ki_exception_if_trace() */
-    ldr     r1, =m68ki_tracing
-    ldr     r1, [r1]
     cmp     r1, #0
     bne     .Ltrace
 .Ltrace_done:
-    ldr     r0, [r5]
+    /* r0 = remaining cycles, r2 = the threshold */
+    cmp     r0, r2
+    ble     .Lpublish
+.Lpublish_done:
     cmp     r0, #0
     bgt     .Lloop
 
@@ -154,15 +149,34 @@ m68k_asm_run:
     ldr     r1, =m68ki_initial_cycles
     ldr     r1, [r1]
     subs    r0, r1, r0
-    add     sp, sp, #4
+    add     sp, sp, #20
     pop     {r4-r11, pc}
 
-    /* Rare paths, out of the loop's way */
-.Lirq:
-    movs    r0, #0
-    str     r0, [r1]
+    /* Less frequent paths, out of the loop's way */
+.Lpublish:
+    /* The CPU's slot for the chipset's core; then a deferred interrupt */
+    subs    r1, r0, #PUBLISH_CYCLES
+    str     r1, [sp]
+    ldr     r1, =m68ki_initial_cycles
+    ldr     r1, [r1]
+    ldr     r2, [sp, #4]
+    add     r1, r1, r2
+    subs    r1, r1, r0
+    ldr     r2, [sp, #12]
+    lsrs    r1, r1, r2
+    ldr     r2, [sp, #8]
+    add     r1, r1, r2
+    ldr     r2, =par_cpu_slot
+    str     r1, [r2]
+    ldr     r1, =m68ki_irq_deferred
+    ldr     r2, [r1]
+    cmp     r2, #0
+    beq     .Lpublish_done
+    movs    r2, #0
+    str     r2, [r1]
     bl      m68k_asm_check_interrupts
-    b       .Lirq_done
+    ldr     r0, [r5]
+    b       .Lpublish_done
 
 .Lshift_cycles:
     /* (cycles - 1) + 2 * the shift count (1..8) */
@@ -195,6 +209,8 @@ m68k_asm_run:
 
 .Ltrace:
     bl      m68k_asm_trace
+    ldr     r0, [r5]
+    ldr     r2, [sp]
     b       .Ltrace_done
 
     .ltorg

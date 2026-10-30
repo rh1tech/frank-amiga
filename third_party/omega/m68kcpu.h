@@ -846,6 +846,8 @@ typedef struct
 	uint stopped;      /* Stopped state */
 	uint pref_addr;    /* Last prefetch address */
 	uint pref_data;    /* Data in the prefetch queue */
+	uint tracing;      /* frank-amiga: m68ki_tracing, beside the registers the
+	                      assembly loop (slave m68k_loop.S) reaches */
 	uint address_mask; /* Available address pins */
 	uint sr_mask;      /* Implemented status register bits */
 	uint instr_mode;   /* Stores whether we are in instruction mode or group 0/1 exception mode */
@@ -877,7 +879,7 @@ typedef struct
 
 extern m68ki_cpu_core m68ki_cpu;
 extern sint           m68ki_remaining_cycles;
-extern uint           m68ki_tracing;
+#define m68ki_tracing (m68ki_cpu.tracing)
 extern uint8          m68ki_shift_8_table[];
 extern uint16         m68ki_shift_16_table[];
 extern uint           m68ki_shift_32_table[];

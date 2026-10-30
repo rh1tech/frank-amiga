@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 #define PAR_LEAD_SLOTS 128u    /* the CPU's lead over the chipset */
-#define PAR_CPU_CHUNK 96       /* CPU cycles per m68k_execute() call */
+#define PAR_CPU_CHUNK 256      /* CPU cycles per m68k_execute() call (at most) */
 #define PAR_MIN_RUN 24u        /* slots the chipset's core runs at least, but
                                   when the CPU waits for it */
 /* CPU cycles per DMA slot: omegaCpuShift (omega/Machine.h). */

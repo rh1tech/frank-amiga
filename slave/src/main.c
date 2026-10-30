@@ -245,6 +245,12 @@ static uint32_t frame_max_us, frames_late;
 volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
+#ifdef FRANK_PROF
+#define PROF_RING 128u
+volatile uint32_t prof_ring[PROF_RING][10], prof_ring_pos;
+extern volatile uint32_t prof_c0_dma;
+#endif
+
 static void emu_time_frame(bool after_pace) {
     static uint64_t t_start, sum_us;
     static uint32_t n;
@@ -263,6 +269,18 @@ static void emu_time_frame(bool after_pace) {
         turboFloppy = dt < 14000u ? 8 : dt < 17000u ? 4 : 2;
     }
     if (dt > frame_max_us) frame_max_us = dt;
+#ifdef FRANK_PROF
+    {
+        /* Per frame, for SWD (prof_ring_pos, prof_ring): its time, core 0's
+         * wait for the CPU, and the running prof counters (reset with each
+         * report: a frame across one is meaningless). */
+        extern volatile uint32_t prof_c1_cpu, prof_c1_sync, prof_c1_lead, prof_c1_pump, prof_c1_instr;
+        uint32_t *r = prof_ring[prof_ring_pos++ % PROF_RING];
+        r[0] = dt; r[1] = wait_cyc; r[2] = prof_c0_dma; r[3] = prof_c1_cpu;
+        r[4] = prof_c1_lead; r[5] = prof_c1_pump; r[6] = prof_c1_sync;
+        r[7] = prof_c1_instr; r[8] = chip_bank_swaps; r[9] = host_evq_wait_us;
+    }
+#endif
     if (dt > 20000u) {
         frames_late++;
         if (dt > late_frame_us) { late_frame_us = dt; late_wait_cyc = wait_cyc; }
