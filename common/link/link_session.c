@@ -10,6 +10,7 @@ uint32_t link_hs_arm_us, link_hs_xfer_us, link_hs_drop_us, link_hs_n;
 
 #include "pico/stdlib.h"
 #include "pico/time.h"
+#include "hardware/timer.h"
 
 #include <string.h>
 
@@ -200,6 +201,27 @@ bool link_s_bulk_recv(link_session_t *s, void *buf, size_t bytes) {
 
     if (!ok) link_rx_abort(s->link);
     return ok;
+}
+
+bool link_s_bulk_start(link_session_t *s, const void *buf, size_t bytes) {
+    const uint32_t tmo = bulk_timeout_us(s->link, bytes);
+    if (!link_db_wait(s->link, true, hs_timeout(s))) return false;
+    link_use_bulk_rate(s->link);
+    link_tx_start(s->link, buf, bytes);
+    s->bulk_deadline_us = timer_hw->timerawl + tmo;
+    return true;
+}
+
+int __not_in_flash_func(link_s_bulk_poll)(link_session_t *s) {
+    /* The raw timer: time_us_64() lives in flash. */
+    if (!link_tx_drained(s->link) &&
+        (int32_t)(timer_hw->timerawl - s->bulk_deadline_us) < 0)
+        return 0;
+    const bool ok = link_tx_finish(s->link, 0);
+    link_db_set(s->link, true);                  /* "sent" */
+    link_db_wait(s->link, false, hs_timeout(s));
+    link_db_set(s->link, false);
+    return ok ? 1 : -1;
 }
 
 bool link_s_bulk_send(link_session_t *s, const void *buf, size_t bytes) {

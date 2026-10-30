@@ -13,6 +13,7 @@
 #include "../omega/Picasso2.h"
 #endif
 #include "hardware/regs/addressmap.h"
+#include "hardware/timer.h"
 #include <string.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,8 +83,9 @@ static void memory_init_banks(void) {
         chip_bank[b] = chip_ram + ((b % CHIP_REAL_BANKS) << CHIP_BANK_SHIFT);
     for (uint32_t b = 0; b < FAST_RAM_BANKS; ++b) {
         fast_bank[b] = chip_ram + 0x200000u + (b << CHIP_BANK_SHIFT);
-        fast_ram_page_heat[b] = 0;
     }
+    for (uint32_t b = 0; b < CHIP_BANKS + FAST_RAM_BANKS; ++b)
+        cpu_page_heat[b] = 0;
 #ifndef CHIP_SRAM_FIRST
 #define CHIP_SRAM_FIRST 0u
 #endif
@@ -129,14 +131,14 @@ static void bank_swap(uint32_t slot, uint32_t page) {
 
 /* Heat includes the CPU's PC/SP and Fast RAM data accesses, plus chipset DMA.
  * Every BANK_PERIOD frames the hottest PSRAM page may replace an SRAM page. */
-#define BANK_PERIOD 50u
+#define BANK_PERIOD 16u
 static uint32_t bank_heat[CHIP_BANKS + FAST_RAM_BANKS];
-uint32_t chip_bank_swaps;
+uint32_t chip_bank_swaps, chip_bank_swap_us_max;
 
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
 #if CHIP_SRAM_BANKS
     static uint32_t frames;
-    static uint32_t fast_heat_last[FAST_RAM_BANKS];
+    static uint32_t cpu_heat_last[CHIP_BANKS + FAST_RAM_BANKS];
     for (int i = 0; i < n; ++i) {
         const uint32_t address = addrs[i];
         uint32_t page;
@@ -148,12 +150,13 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
         }
         bank_heat[page] += weights[i];
     }
-    if (fast_ram_size >= FAST_RAM_BYTES) {
-        for (uint32_t b = 0; b < FAST_RAM_BANKS; ++b) {
-            const uint32_t heat = fast_ram_page_heat[b];
-            bank_heat[CHIP_BANKS + b] += heat - fast_heat_last[b];
-            fast_heat_last[b] = heat;
-        }
+    const uint32_t heat_end = CHIP_BANKS +
+        (fast_ram_size >= FAST_RAM_BYTES ? FAST_RAM_BANKS : 0u);
+    for (uint32_t b = 0; b < heat_end; ++b) {
+        const uint32_t heat = cpu_page_heat[b];
+        const uint32_t page = b < CHIP_BANKS ? b % CHIP_REAL_BANKS : b;
+        bank_heat[page] += heat - cpu_heat_last[b];
+        cpu_heat_last[b] = heat;
     }
     if (++frames < BANK_PERIOD)
         return;
@@ -173,12 +176,18 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
         }
         if (!in_sram && bank_heat[b] > hot_heat) { hot_heat = bank_heat[b]; hot = b; }
     }
-    /* Hysteresis: only when the newcomer is clearly hotter. */
-    if (hot_heat > cool_heat + cool_heat / 2u + BANK_PERIOD) {
+    /* Hysteresis: only when the newcomer is clearly hotter. A swap stops
+     * the CPU for ~5.5 ms (two 64 KB copies through PSRAM), about what
+     * 50,000 PSRAM accesses cost: worth it only for a page used much more
+     * (Roots swapped every few seconds between pages of equal use). */
+    if (hot_heat > 2u * cool_heat + 2048u * BANK_PERIOD) {
 #ifdef FRANK_PARALLEL
         /* The CPU reads through the page tables: stop it before remapping. */
         if (par_stop(false)) {
+            const uint32_t t0 = timer_hw->timerawl;
             bank_swap(cool_slot, hot);
+            const uint32_t us = timer_hw->timerawl - t0;
+            if (us > chip_bank_swap_us_max) chip_bank_swap_us_max = us;
             chip_bank_swaps++;
             par_resume();
         }

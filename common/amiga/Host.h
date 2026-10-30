@@ -112,11 +112,19 @@ void hostDirectClip(int row, int x0, int x1);
 // hostDirectAgaMode() (HostRing.h X_MODE word).
 void hostDirectAga(int row, int x, int width, const uint16_t *p);
 void hostDirectAgaMode(uint32_t mode);
+// A fetch unit's `words` blocks at once: block w is data[plane][w], planes
+// outside `mask` zero; columns x, x + width, ...
+void hostDirectAgaUnit(int row, int x, int width, int words,
+                       const uint16_t (*data)[4], unsigned mask);
 #else
 static inline void hostDirectAga(int row, int x, int width, const uint16_t *p) {
     (void)row; (void)x; (void)width; (void)p;
 }
 static inline void hostDirectAgaMode(uint32_t mode) { (void)mode; }
+static inline void hostDirectAgaUnit(int row, int x, int width, int words,
+                                     const uint16_t (*data)[4], unsigned mask) {
+    (void)row; (void)x; (void)width; (void)words; (void)data; (void)mask;
+}
 static inline void hostDirectClip(int row, int x0, int x1) {
     (void)row; (void)x0; (void)x1;
 }

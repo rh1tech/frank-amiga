@@ -124,4 +124,8 @@ void hiresPlane1(void);
 int blitterCopyCycle();
 int blitterLineCycle();
 
+// frank-amiga: the chipset's chip RAM reads since they were last taken
+// (each plane's fetches, the Copper's words): SRAM bank heat (main.c).
+extern uint32_t dmaPlaneFetches[8], dmaCopperFetches;
+
 #endif /* DMA_h */

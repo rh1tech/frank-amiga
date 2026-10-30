@@ -188,6 +188,11 @@ bool link_tx_busy(const link_t *l) {
     return dma_channel_is_busy(l->dma_tx);
 }
 
+bool __not_in_flash_func(link_tx_drained)(const link_t *l) {
+    return !dma_channel_is_busy(l->dma_tx) &&
+           pio_sm_is_tx_fifo_empty(l->pio, l->sm_tx);
+}
+
 bool link_tx_finish(link_t *l, uint32_t timeout_us) {
     absolute_time_t deadline = make_timeout_time_us(timeout_us);
 

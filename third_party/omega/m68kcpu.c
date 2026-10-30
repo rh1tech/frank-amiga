@@ -685,7 +685,13 @@ int m68k_execute(int num_cycles)
 		return num_cycles;
 	}
 #ifdef FRANK_ASM_CPU
-	return m68k_asm_run(num_cycles);   /* slave/src/cpu/m68k_loop.S */
+	{
+		/* frank-amiga: the pages the CPU works in (Memory.c) */
+		void cpu_heat_sample(unsigned int pc, int cycles);
+		const int ran = m68k_asm_run(num_cycles);
+		cpu_heat_sample(REG_PC, ran);
+		return ran;
+	}   /* slave/src/cpu/m68k_loop.S */
 #else
 	return m68k_execute_running(num_cycles);
 #endif

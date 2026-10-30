@@ -210,7 +210,22 @@ static void fill_chunk(bool resync) {
 
 /* One step: answers the master's control frame if it has rung, else turns
  * queued records into messages. */
+static bool chunk_sending;   /* a chunk on the wire (link_s_bulk_start()) */
+volatile uint32_t pump_send_fails;
+
 static void __not_in_flash_func(pump_once)(void) {
+    /* frank-amiga: the chunk goes out by DMA while the CPU runs (an 8 KB
+     * chunk is ~80 us of wire, ~15 a frame on AGA screens: a tenth of
+     * the CPU's core spent waiting); the handshake ends here. */
+    if (chunk_sending) {
+        const int r = link_s_bulk_poll(&sess);
+        if (!r)
+            return;
+        if (r < 0)
+            pump_send_fails++;
+        chunk_sending = false;
+        return;
+    }
     link_db_set(sess.link, false);      /* idle: DB_SM low (see link_m_resync) */
     /* Until the master rings, build messages from core 0's records. */
     if (!link_db_get(sess.link)) {
@@ -237,7 +252,7 @@ static void __not_in_flash_func(pump_once)(void) {
         for (uint32_t i = 0; i < count; i++)
             input_push(&in->ev[i]);
         fill_chunk(resync);
-        link_s_bulk_send(&sess, chunk, LINK_STREAM_CHUNK_BYTES);
+        chunk_sending = link_s_bulk_start(&sess, chunk, LINK_STREAM_CHUNK_BYTES);
         break;
     }
     default:
@@ -575,7 +590,7 @@ static void __not_in_flash_func(pump_loop)(void) {
 #ifdef FRANK_PROF
             const uint32_t c0 = PROF_CYC;
 #endif
-            if (link_db_get(sess.link))
+            if (chunk_sending || link_db_get(sess.link))
                 pump_once();
             else if (!ran)
                 host_events_drain_batch(32);

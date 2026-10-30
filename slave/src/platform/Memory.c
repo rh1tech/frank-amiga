@@ -30,7 +30,30 @@
 
 // ── PSRAM region base pointers (set up by MemoryBoot.c) ───────────────────
 uint8_t *chip_ram;          // PSRAM + PSRAM_CHIPRAM_OFFSET
-volatile uint32_t fast_ram_page_heat[FAST_RAM_BANKS];
+volatile uint32_t cpu_page_heat[CHIP_BANKS + FAST_RAM_BANKS];
+
+// Where the CPU works, for the SRAM page promotion (MemoryBoot.c), sampled
+// after each CPU slice (m68k_execute()): its code page and the page of its
+// last data access (cpu_last_addr, Memory.h), weighted by the slice's
+// cycles (a data access every ~8 cycles; code mostly hits the XIP cache).
+// A frame-end sample of the address registers never won a page for the
+// tables Roots' effects read; one per slice gave pages they merely point
+// into SRAM over the bitplanes.
+unsigned int cpu_last_addr;
+static inline void cpu_heat_add(unsigned int a, uint32_t w) {
+    a &= 0xFFFFFFu;
+    if (a < 0x200000u)
+        cpu_page_heat[(a >> CHIP_BANK_SHIFT) & (CHIP_BANKS - 1u)] += w;
+    else if (a < 0x200000u + FAST_RAM_BYTES)
+        cpu_page_heat[CHIP_BANKS + ((a - 0x200000u) >> CHIP_BANK_SHIFT)] += w;
+}
+
+void __not_in_flash_func(cpu_heat_sample)(unsigned int pc, int cycles) {
+    if (cycles <= 0)
+        return;
+    cpu_heat_add(pc, (uint32_t)cycles >> 5);
+    cpu_heat_add(cpu_last_addr, (uint32_t)cycles >> 3);
+}
 
 // Fast RAM, once autoconfig has placed it at 0x200000 (MemoryBoot.c): it
 // follows chip RAM in PSRAM, so chip_ram[a] is its byte too. 0: none. The

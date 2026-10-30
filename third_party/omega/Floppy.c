@@ -454,10 +454,21 @@ static int floppyEnsureTrackCached(int drive) {
     if (cached_cylinder[drive] == df[drive].cylinder &&
         cached_side[drive] == df[drive].side)
         return 1;
+#ifdef FRANK_PROF
+    extern volatile uint32_t prof_mfm_cyc_max, prof_mfm_count;
+    const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
+#endif
     if (!ADF2MFM_track_from_mem(drive_adf[drive], FLOPPY_ADF_SIZE,
                                 df[drive].cylinder, df[drive].side,
                                 drive_track_cache(drive)))
         return 0;
+#ifdef FRANK_PROF
+    {
+        const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
+        if (c > prof_mfm_cyc_max) prof_mfm_cyc_max = c;
+        prof_mfm_count++;
+    }
+#endif
     cached_cylinder[drive] = df[drive].cylinder;
     cached_side[drive] = df[drive].side;
     return 1;

@@ -844,8 +844,12 @@ static inline uint32_t *evqReserve(uint32_t n) {
         do {
 #ifdef FRANK_PARALLEL
             // The CPU's core writing a register: it is the consumer too.
+            // frank-amiga: the chipset's core builds messages itself rather
+            // than wait for the CPU's core to (Roots' loads: ~9 % of it).
             if (par_running && get_core_num() == 1u)
                 pump_service();
+            else
+                host_events_drain_batch(16);
 #endif
 #ifdef FRANK_NATIVE_BOARD
             native_board_pump();   // one thread: drain it here
@@ -927,6 +931,36 @@ void hostDirectAga(int row, int x, int width, const uint16_t *p) {
     d[3] = p[6] | (uint32_t)p[7] << 16;
     aga_open_count++;
     aga_open_next_x = x + width;
+}
+
+// The words of a fetch unit straight into the open run (agaUnitDone()).
+void hostDirectAgaUnit(int row, int x, int width, int words,
+                       const uint16_t (*data)[4], unsigned mask) {
+    const uint32_t key = (uint32_t)row << 4 | evBlockFlags();
+    uint32_t m[4];
+    for (int i = 0; i < 4; ++i)
+        m[i] = ((mask >> (2 * i)) & 1u ? 0xffffu : 0u) |
+               ((mask >> (2 * i + 1)) & 1u ? 0xffff0000u : 0u);
+    for (int w = 0; w < words; ++w, x += width) {
+        uint32_t *d;
+        if (aga_open && key == aga_open_key && x == aga_open_next_x &&
+            aga_open_count < AGA_RUN_MAX) {
+            d = aga_open + 2u + 4u * aga_open_count;
+        } else {
+            uint32_t *e = evqReserve(2u + 4u * AGA_RUN_MAX);
+            e[0] = EV_AGA | key | (uint32_t)x << 13;
+            aga_open = e;
+            aga_open_key = key;
+            aga_open_count = 0;
+            d = e + 2;
+        }
+        d[0] = (data[0][w] | (uint32_t)data[1][w] << 16) & m[0];
+        d[1] = (data[2][w] | (uint32_t)data[3][w] << 16) & m[1];
+        d[2] = (data[4][w] | (uint32_t)data[5][w] << 16) & m[2];
+        d[3] = (data[6][w] | (uint32_t)data[7][w] << 16) & m[3];
+        aga_open_count++;
+        aga_open_next_x = x + width;
+    }
 }
 
 void hostDirectAgaMode(uint32_t mode) {

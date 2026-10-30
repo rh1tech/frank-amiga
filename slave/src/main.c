@@ -171,20 +171,28 @@ static void pace(void) {
 static void sample_banks(void) {
     uint32_t a[20], w[20];
     int n = 0;
-    a[n] = m68k_get_reg(NULL, M68K_REG_PC); w[n++] = 8;
-    a[n] = m68k_get_reg(NULL, M68K_REG_SP); w[n++] = 4;
-    for (int reg = M68K_REG_A0; reg <= M68K_REG_A6; ++reg) {
-        a[n] = m68k_get_reg(NULL, (m68k_register_t)reg); w[n++] = 4;
-    }
-    const int planes = (chipset.bplcon0 >> 12) & 7;
+    /* The CPU's own pages: sampled per slice (Memory.c cpu_heat_sample()),
+     * its stack here. */
+    a[n] = m68k_get_reg(NULL, M68K_REG_SP); w[n++] = 64;
+    /* frank-amiga: the chipset's reads weighted by what it read this frame
+     * (a fetch a word or a 64-bit group, a Copper word), in the units of
+     * the CPU's heat (Memory.c cpu_heat_sample()): with a few
+     * per frame, an AGA screen's eight planes and a busy Copper never won
+     * an SRAM bank from the CPU's Fast RAM, and the chipset's core stalled
+     * on PSRAM (Roots: its slowest frames). Pointers as they are now: a
+     * frame's planes (word addresses), all eight. */
     const uint32_t *bpl = &chipset.bpl1pt;
-    for (int i = 0; i < planes && i < 6; ++i) { a[n] = bpl[i]; w[n++] = 4; }
-    a[n] = chipset.cop1lc; w[n++] = 2;
-    /* Where the Copper executes now (a list jumped to, a per-line loop):
-     * a busy Copper fetches a word every other slot. */
+    for (int i = 0; i < 8; ++i) {
+        if (!dmaPlaneFetches[i]) continue;
+        a[n] = bpl[i] << 1; w[n++] = dmaPlaneFetches[i];
+        dmaPlaneFetches[i] = 0;
+    }
+    a[n] = chipset.cop1lc << 1; w[n++] = 2;
+    /* Where the Copper executes now (a list jumped to, a per-line loop). */
     a[n] = (uint32_t)internal.copperPC << 1;
-    w[n++] = internal.copperCycle != 3 && internal.copperCycle != 4 ? 8 : 1;
-    a[n] = chipset.bltdpt; w[n++] = 4;
+    w[n++] = dmaCopperFetches ? dmaCopperFetches : 1;
+    dmaCopperFetches = 0;
+    a[n] = chipset.bltdpt << 1; w[n++] = 4;   /* word address */
     chip_bank_sample(a, w, n);
 }
 
@@ -342,6 +350,8 @@ void host_frame_paced(void) {
 /* ── Emulation loop (upstream main.c) ── */
 #ifdef FRANK_PROF
 volatile uint32_t prof_c0_dma, prof_c0_wait_cpu;
+volatile uint32_t prof_mfm_cyc_max, prof_mfm_count;   /* Floppy.c track encodes */
+volatile uint32_t prof_blit_cyc_max, prof_blit_count; /* DMA.c computed blits */
 #endif
 
 #define DWT_CYCCNT (*(volatile uint32_t *)0xE0001004u)
@@ -377,7 +387,9 @@ static void __not_in_flash_func(emulation_loop)(void) {
             if (!n) {
                 /* Colour writes due at this slot (the CPU may wait for
                  * them, parSync()). */
+#ifdef FRANK_COLOUR_DEFER
                 par_colour_apply(par_dma_slot, 0);
+#endif
                 /* Waiting for the CPU: build messages meanwhile. */
                 const uint32_t c0 = DWT_CYCCNT;
                 upload_core0_hold();
@@ -390,7 +402,9 @@ static void __not_in_flash_func(emulation_loop)(void) {
             }
             if (n > 227u)
                 n = 227u;
+#ifdef FRANK_COLOUR_DEFER
             n = par_colour_apply(par_dma_slot, n);
+#endif
 #ifdef FRANK_PROF
             const uint32_t c0 = PROF_CYC;
             dma_run((int)n);
@@ -424,6 +438,7 @@ static void __not_in_flash_func(emulation_loop)(void) {
         if (now >= next_report) {
             const uint32_t f = host_frames_emulated;
             static uint64_t last_wait;
+            static uint32_t last_evq_wait;
             const uint32_t busy = 100u - (uint32_t)((pace_wait_us - last_wait) * 100u / (now - next_report + 2000000u));
             last_wait = pace_wait_us;
             const uint32_t late_wait_us = late_wait_cyc / (clock_get_hz(clk_sys) / 1000000u);
@@ -431,7 +446,7 @@ static void __not_in_flash_func(emulation_loop)(void) {
                 uart_putc_raw(uart_default, status_line[status_pos++]);
             const int len = snprintf(status_line, sizeof status_line,
                    "emu: %.1f frames/s, busy %lu%%, max %lu.%lu ms, late %lu (cpu wait %lu.%lu of %lu.%lu ms), link %lu req %lu chunks %lu kwords "
-                   "%lu resyncs, audio drops %lu, bank swaps %lu, bplcon0 %04x, dpf rows %lu, clx %d, line0 %d, pc %06lx\r\n",
+                   "%lu resyncs, audio drops %lu, bank swaps %lu (max %lu us), evq wait %lu us, bplcon0 %04x, dpf rows %lu, clx %d, line0 %d, pc %06lx\r\n",
                    (double)(f - last_frames) * 1e6 / (double)(now - next_report + 2000000u),
                    (unsigned long)busy, (unsigned long)(frame_max_us / 1000u),
                    (unsigned long)(frame_max_us / 100u % 10u), (unsigned long)frames_late,
@@ -440,11 +455,14 @@ static void __not_in_flash_func(emulation_loop)(void) {
                    (unsigned long)pump_requests, (unsigned long)pump_chunks,
                    (unsigned long)(pump_words / 1000u), (unsigned long)pump_resyncs,
                    (unsigned long)hostAudioDrops, (unsigned long)chip_bank_swaps,
+                   (unsigned long)chip_bank_swap_us_max, (unsigned long)(host_evq_wait_us - last_evq_wait),
                    chipset.bplcon0, (unsigned long)host_dpf_rows, clxActive != 0, omegaDirectFirstLine, (unsigned long)m68k_get_reg(NULL, M68K_REG_PC));
             status_len = len > 0 ? (uint32_t)(len < (int)sizeof status_line ? len : (int)sizeof status_line - 1) : 0u;
             status_pos = 0;
             next_report = now + 2000000u;
             frame_max_us = 0;
+            chip_bank_swap_us_max = 0;
+            last_evq_wait = host_evq_wait_us;
             frames_late = 0;
             late_frame_us = late_wait_cyc = 0;
             if (alert_seen == 1) {
@@ -488,6 +506,12 @@ static void __not_in_flash_func(emulation_loop)(void) {
                 const uint32_t fr = f - last_frames ? f - last_frames : 1u;
                 static uint32_t evq_w0, evq_u0;
                 extern volatile uint32_t prof_c1_instr;
+                printf("prof mfm tracks %lu max %lu us; ", (unsigned long)prof_mfm_count,
+                       (unsigned long)(prof_mfm_cyc_max / 504u));
+                prof_mfm_count = prof_mfm_cyc_max = 0;
+                printf("blits %lu max %lu us; ", (unsigned long)prof_blit_count,
+                       (unsigned long)(prof_blit_cyc_max / 504u));
+                prof_blit_count = prof_blit_cyc_max = 0;
                 printf("prof 68k instr/frame %lu; ", (unsigned long)(prof_c1_instr / fr));
                 prof_c1_instr = 0;
                 printf("prof evq waits %lu (%lu us)/frame; kcyc/frame: c0 dma %lu wait-cpu %lu | c1 cpu %lu (sync waits %lu, %lu syncs) lead-wait %lu pump %lu\n",

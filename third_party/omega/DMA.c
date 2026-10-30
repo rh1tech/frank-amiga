@@ -110,6 +110,10 @@
 
 
 
+// frank-amiga: chip RAM reads by the chipset since the last frame's bank
+// sample (main.c sample_banks()): each plane's fetches, the Copper's words.
+uint32_t dmaPlaneFetches[8], dmaCopperFetches;
+
 void (*DMALores[])() = {
     evenCycle,
     dramCycle,
@@ -1021,6 +1025,22 @@ static void __attribute__((noinline)) agaUnitDone(void) {
     const int row = host.rasterRow;
     const int width = 32 >> agaRes;
     const unsigned mask = (unsigned)internal.bitplaneMask;
+    // The whole unit inside the raster, past the line's first block: one
+    // call, straight into the open run.
+    if (bitplaneLine.loresWords != 0 && row >= 0 && row < HOST_RASTER_H &&
+        host.rasterX > -width &&
+        host.rasterX + agaWords * width <= HOST_RASTER_W) {
+        if (agaModeCur != agaModeSent) {
+            agaModeSent = agaModeCur;
+            hostDirectAgaMode(agaModeCur);
+        }
+        spriteLineRow = row;
+        hostDirectAgaUnit(row, host.rasterX, width, agaWords,
+                          (const uint16_t (*)[4])agaData, mask);
+        bitplaneLine.loresWords += agaWords;
+        host.rasterX += agaWords * width;
+        return;
+    }
     for (int w = 0; w < agaWords; ++w) {
         const int first = bitplaneLine.loresWords++ == 0;
         if (row < 0 || row >= HOST_RASTER_H || host.rasterX >= HOST_RASTER_W) {
@@ -1054,6 +1074,7 @@ static void agaFetchSlot(void) {
 // agaFetchSlot() for an enabled plane inside the window (dma_run()'s fetch
 // runs call it inline, as FETCH_PLANE()).
 static inline __attribute__((always_inline)) void agaFetch(int plane) {
+    dmaPlaneFetches[plane - 1]++;
     bitplaneLine.fetchedMask |= (uint8_t)(1u << (plane - 1));
     uint32_t *pt = &chipset.bpl1pt + (plane - 1);
     // A wide fetch reads an aligned group of words (one bank: 64 KB banks
@@ -1527,6 +1548,7 @@ static FRANK_COLD void diwLineWindow(int row, int hires) {
 static inline void loresPlane1Fetch(void);
 // planeN() for an enabled plane inside the fetch window.
 #define FETCH_PLANE(n) do { \
+        dmaPlaneFetches[(n) - 1]++; \
         bitplaneLine.fetchedMask |= 1u << ((n) - 1); \
         chipset.bpl##n##dat = CHIPW(chipset.bpl##n##pt); \
         chipset.bpl##n##pt += 1; \
@@ -1619,7 +1641,7 @@ static int dmaCopperRun(int *slots, int *beamV, int *beamH) {
                 evenCycle();
             } else if (cycle == 0 && !copperSkipPending) {
                 // First word (copperExecute() state 0).
-                uint16_t w = CHIPW(internal.copperPC);
+                uint16_t w = (dmaCopperFetches++, CHIPW(internal.copperPC));
                 w = (uint16_t)((w << 8) | (w >> 8));
                 internal.IR1 = w;
                 internal.copperPC += 1;
@@ -1630,7 +1652,7 @@ static int dmaCopperRun(int *slots, int *beamV, int *beamH) {
                        ((internal.IR1 >> 1) & 255) != 0x45) {
                 // A MOVE's second word and its write (state 1).
                 const unsigned reg = (internal.IR1 >> 1) & 255;
-                uint16_t v = CHIPW(internal.copperPC);
+                uint16_t v = (dmaCopperFetches++, CHIPW(internal.copperPC));
                 internal.copperPC += 1;
                 v = (uint16_t)((v << 8) | (v >> 8));
                 internal.IR1 = (uint16_t)reg;
@@ -2693,6 +2715,7 @@ static inline void loresPlane1Fetch(void){
     chipset.bpl1dat = 0;
     if( (internal.bitplaneMask & 0x1)  == 0x1){
         markBitplaneFetched(1);
+        dmaPlaneFetches[0]++;
         host.displayIsLores = 1;
         uint16_t* p = &CHIPW(chipset.bpl1pt);
         chipset.bpl1pt +=1;
@@ -2825,6 +2848,7 @@ static inline void hiresPlane1Fetch(void){
     bitplaneLine.hiresWords++;
     if( (internal.bitplaneMask & 0x1)  == 0x1){
         markBitplaneFetched(1);
+        dmaPlaneFetches[0]++;
         host.displayIsLores = 0;
         uint16_t* p = &CHIPW(chipset.bpl1pt);
         chipset.bpl1pt +=1;
@@ -2922,7 +2946,7 @@ int copperExecute(){
                 copperSkip = (copperBeam() & copperCompareMask()) >= copperWaitPosition &&
                              ((internal.IR2 & 0x8000u) || !(chipset.dmaconr & 0x4000u));
             }
-            internal.IR1 = CHIPW(internal.copperPC);
+            internal.IR1 = (dmaCopperFetches++, CHIPW(internal.copperPC));
             internal.IR1 = (internal.IR1 <<8) | (internal.IR1 >>8);
             internal.copperPC += 1;
             internal.copperCycle = 1;
@@ -2934,7 +2958,7 @@ int copperExecute(){
             break;
             
         case 1:
-            internal.IR2 = CHIPW(internal.copperPC);
+            internal.IR2 = (dmaCopperFetches++, CHIPW(internal.copperPC));
             internal.copperPC += 1;
             
             internal.IR1 = (internal.IR1 >> 1) & 255;   // divide by 2 and mask off bad bits
@@ -2972,7 +2996,7 @@ int copperExecute(){
             break;
             
         case 2:
-            internal.IR2 = CHIPW(internal.copperPC);
+            internal.IR2 = (dmaCopperFetches++, CHIPW(internal.copperPC));
             internal.copperPC += 1;
             
             internal.IR2 = (internal.IR2 <<8) | (internal.IR2 >>8);
@@ -3189,7 +3213,18 @@ int blitterExecute(){
             //No DMA cycle mode yet
             
             //Immediate mode Blitter
+#ifdef FRANK_PROF
+            {
+                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count;
+                const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
+                blitter_execute(&chipset);
+                const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
+                if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
+                prof_blit_count++;
+            }
+#else
             blitter_execute(&chipset);
+#endif
             state = blitTime > 0 ? 3 : 0;
             
             break;
@@ -3211,7 +3246,18 @@ int blitterExecute(){
             
             
             //Immediate mode Blitter
+#ifdef FRANK_PROF
+            {
+                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count;
+                const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
+                blitter_execute(&chipset);
+                const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
+                if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
+                prof_blit_count++;
+            }
+#else
             blitter_execute(&chipset);
+#endif
             state = blitTime > 0 ? 3 : 0;
             
             break;

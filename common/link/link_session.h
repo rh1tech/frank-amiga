@@ -42,6 +42,9 @@ typedef struct {
      * milliseconds so a slave that has died costs one frame of audio
      * rather than stalling the emulator. */
     uint32_t  handshake_timeout_us;
+
+    /* link_s_bulk_start(): when the bulk phase in flight times out. */
+    uint32_t  bulk_deadline_us;
 } link_session_t;
 
 /* ---------------- Master side ---------------- */
@@ -73,6 +76,11 @@ bool link_s_send_ctrl(link_session_t *s, uint16_t op,
 
 bool link_s_bulk_recv(link_session_t *s, void *buf, size_t bytes);
 bool link_s_bulk_send(link_session_t *s, const void *buf, size_t bytes);
+/* link_s_bulk_send() in two halves, so the caller works while the DMA
+ * sends: start (false: the master did not arm), then poll until it is
+ * not 0 (1 sent, -1 failed). `buf` must stay untouched until then. */
+bool link_s_bulk_start(link_session_t *s, const void *buf, size_t bytes);
+int  link_s_bulk_poll(link_session_t *s);
 
 /* Header of the frame most recently received into s->ctrl_rx. */
 static inline const link_hdr_t *link_rx_hdr(const link_session_t *s) {

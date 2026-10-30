@@ -57,7 +57,9 @@ extern unsigned char low16Meg[16777216];
 #ifdef PICO_BUILD
 extern uint8_t *chip_bank[CHIP_BANKS];
 extern uint8_t *fast_bank[FAST_RAM_BANKS];
-extern volatile uint32_t fast_ram_page_heat[FAST_RAM_BANKS];
+extern volatile uint32_t cpu_page_heat[CHIP_BANKS + FAST_RAM_BANKS];
+void cpu_heat_sample(unsigned int pc, int cycles);
+extern unsigned int cpu_last_addr;   // the CPU's last RAM access (Memory.c)
 #ifdef CHIP_BANK_PROFILE
 extern uint32_t chip_bank_hits[CHIP_BANKS];
 #endif
@@ -84,7 +86,7 @@ static inline uint8_t *chip_ptr(uint32_t a) { return &low16Meg[a & nativeChipMas
 // Once per frame: chip RAM addresses in use and their weights; moves hot
 // banks into SRAM now and then (MemoryBoot.c).
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n);
-extern uint32_t chip_bank_swaps;
+extern uint32_t chip_bank_swaps, chip_bank_swap_us_max;
 
 // Word i of chip RAM (byte address 2i), as an lvalue, host-endian as the
 // chipset code expects (it swaps bytes itself).
@@ -130,10 +132,12 @@ void cpu_write_long(unsigned int address, unsigned int value);
 // Addresses are the CPU's 24 bits (ADDRESS_68K()).
 static inline unsigned int cpu_rd8(unsigned int a) {
     const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     return p ? p[a & 0xFFFFu] : cpu_read_byte(a);
 }
 static inline unsigned int cpu_rd16(unsigned int a) {
     const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     if (p && (a & 0xFFFFu) <= 0xFFFEu) {
         uint16_t v;
         __builtin_memcpy(&v, p + (a & 0xFFFFu), 2);
@@ -143,6 +147,7 @@ static inline unsigned int cpu_rd16(unsigned int a) {
 }
 static inline unsigned int cpu_rd32(unsigned int a) {
     const uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     if (p && (a & 0xFFFFu) <= 0xFFFCu) {
         uint32_t v;
         __builtin_memcpy(&v, p + (a & 0xFFFFu), 4);
@@ -152,11 +157,13 @@ static inline unsigned int cpu_rd32(unsigned int a) {
 }
 static inline void cpu_wr8(unsigned int a, unsigned int v) {
     uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     if (p) { p[a & 0xFFFFu] = (uint8_t)v; return; }
     cpu_write_byte(a, v);
 }
 static inline void cpu_wr16(unsigned int a, unsigned int v) {
     uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     if (p && (a & 0xFFFFu) <= 0xFFFEu) {
         const uint16_t w = __builtin_bswap16((uint16_t)v);
         __builtin_memcpy(p + (a & 0xFFFFu), &w, 2);
@@ -166,6 +173,7 @@ static inline void cpu_wr16(unsigned int a, unsigned int v) {
 }
 static inline void cpu_wr32(unsigned int a, unsigned int v) {
     uint8_t *p = cpu_ram_page[(a >> 16) & 0xFFu];
+    cpu_last_addr = a;
     if (p && (a & 0xFFFFu) <= 0xFFFCu) {
         const uint32_t w = __builtin_bswap32(v);
         __builtin_memcpy(p + (a & 0xFFFFu), &w, 4);

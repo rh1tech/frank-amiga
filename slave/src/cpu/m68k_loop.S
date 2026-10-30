@@ -60,19 +60,6 @@ m68k_asm_run:
     movs    r1, #0
     str     r1, [sp]
 
-    /* Sample the current Fast RAM code page once per CPU slice. */
-    ldr     r0, [r4, #M68K_OFF_PC]
-    lsrs    r1, r0, #16
-    cmp     r1, #0x20
-    blo     .Lpc_done
-    cmp     r1, #0x40
-    bhs     .Lpc_done
-    subs    r1, r1, #0x20
-    ldr     r2, =fast_ram_page_heat
-    ldr     r3, [r2, r1, lsl #2]
-    adds    r3, r3, #16
-    str     r3, [r2, r1, lsl #2]
-.Lpc_done:
 .Lloop:
     /* m68ki_trace_t1() */
     ldr     r0, [r4, #M68K_OFF_T1_FLAG]
