@@ -597,8 +597,24 @@ static void C1_FUNC(c1Lores)(int row, int x, uint32_t p12,
 // mode: 16 pixels each, doubled (LORES), as they are (HIRES) or every
 // other one (SUPERHIRES: the image has 640 columns). Colour numbers get
 // BPLAM; HAM codes go as they are.
+// AGA dual playfield with 7-8 planes: PF1 is planes 1/3/5/7, PF2 2/4/6/8,
+// 4 bits each; PF2's colours start at PF2OF, PF2PRI puts it in front.
+// Both playfields at PF1's scroll (PF2H's own delay: not yet).
+static uint8_t dpf8[2][256];
+static uint32_t dpf8_off = ~0u;
+static void C1_FUNC(dpf8Tables)(uint32_t off) {
+    for (uint32_t v = 0; v < 256; ++v) {
+        const uint32_t a = (v & 1) | (v >> 1 & 2) | (v >> 2 & 4) | (v >> 3 & 8);
+        const uint32_t b = (v >> 1 & 1) | (v >> 2 & 2) | (v >> 3 & 4) | (v >> 4 & 8);
+        const uint32_t pf2 = b ? (off + b) & 255u : 0u;
+        dpf8[0][v] = (uint8_t)(a ? a : pf2);
+        dpf8[1][v] = (uint8_t)(b ? pf2 : a);
+    }
+    dpf8_off = off;
+}
+
 static void C1_FUNC(c1AgaBlocks)(int row, int x, const uint32_t *w, int count,
-                                 uint32_t words, bool ham) {
+                                 uint32_t words, bool ham, bool dpf_wide) {
     const uint32_t mode = c1_aga_mode;
     const uint32_t planes = X_MODE_PLANES(mode);
     const int res = (int)X_MODE_RES(mode);
@@ -608,6 +624,14 @@ static void C1_FUNC(c1AgaBlocks)(int row, int x, const uint32_t *w, int count,
                             ((mode & X_MODE_EHB) ? DVI_ROW_EHB : 0u));
     c1_ham = ham;
     const int width = 32 >> res;
+    const uint8_t *dpf = NULL;
+    if (dpf_wide) {
+        const uint32_t o = X_MODE_PF2OF(mode);
+        const uint32_t off = o ? 1u << o : 0u;
+        if (off != dpf8_off)
+            dpf8Tables(off);
+        dpf = dpf8[c1_pf2pri];
+    }
     for (int b = 0; b < count; ++b, w += words) {
         uint16_t p[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
         for (uint32_t i = 0; i < words && i < 4u; ++i) {
@@ -627,6 +651,9 @@ static void C1_FUNC(c1AgaBlocks)(int row, int x, const uint32_t *w, int count,
                                  C2P(p[6], shift, part) << 6 |
                                  C2P(p[7], shift, part) << 7;
                 index = (index & pmask) ^ xor;
+                if (dpf)
+                    index = (uint32_t)dpf[index & 255u] | (uint32_t)dpf[(index >> 8) & 255u] << 8 |
+                            (uint32_t)dpf[(index >> 16) & 255u] << 16 | (uint32_t)dpf[index >> 24] << 24;
                 uint8_t *o = px + half * 8 + part * 4;
                 o[0] = (uint8_t)index;
                 o[1] = (uint8_t)(index >> 8);
@@ -1002,12 +1029,14 @@ static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t 
             // Dual playfield with up to 6 planes (OCS programs on an AGA
             // machine): the OCS playfield split, PF2 at BPLCON3's PF2OF.
             // (4+4-plane AGA dual playfield: not yet.)
-            c1_dpf_block = (header & MSG_RUN_DPF) && X_MODE_PLANES(c1_aga_mode) <= 6u;
+            const bool dpf_run = (header & MSG_RUN_DPF) != 0;
+            c1_dpf_block = dpf_run && X_MODE_PLANES(c1_aga_mode) <= 6u;
             if (c1_dpf_block) {
                 const uint32_t o = X_MODE_PF2OF(c1_aga_mode);
                 c1_dpf_off = o ? 1u << o : 0u;
             }
-            c1AgaBlocks(row, x, &msg[1], count, words, (header >> 23) & 1u);
+            c1AgaBlocks(row, x, &msg[1], count, words, (header >> 23) & 1u,
+                        dpf_run && !c1_dpf_block && !c1_spf);
             length = 1 + words * (uint32_t)count;
             break;
         }

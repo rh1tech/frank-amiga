@@ -802,7 +802,7 @@ void toggleLEDs(void) {}
 // ── Event queue: core 0 -> core 1 (frank-amiga) ───────────────────────────
 // Records of 1..4+ words, the type in the low 4 bits of the first. A record
 // never wraps: the tail of the buffer is skipped with EV_PAD.
-#define EVQ_WORDS 12288u   // 48 KB (frank-amiga: SRAM went to AGA)
+#define EVQ_WORDS 10240u   // 40 KB (frank-amiga: SRAM went to AGA)
 static uint32_t evq[EVQ_WORDS];
 static volatile uint32_t evq_head, evq_tail;   // free running word positions
 static uint32_t evq_tail_seen;                 // core 0's copy of evq_tail
