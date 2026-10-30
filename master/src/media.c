@@ -178,6 +178,7 @@ bool media_load_config(void) {
         else if (!strcmp(k, "ext")) prefix_path(media_config.ext, sizeof media_config.ext, v);
         else if (!strcmp(k, "df0")) prefix_path(media_config.df0, sizeof media_config.df0, v);
         else if (!strcmp(k, "df1")) prefix_path(media_config.df1, sizeof media_config.df1, v);
+        else if (!strcmp(k, "hdf")) prefix_path(media_config.hdf, sizeof media_config.hdf, v);
         else if (!strcmp(k, "drives")) media_config.drive1 = atoi(v) >= 2;
         else if (!strcmp(k, "chip")) media_config.chip_kb = (uint16_t)atoi(v);
         else if (!strcmp(k, "slow")) media_config.slow_kb = (uint16_t)atoi(v);
@@ -210,6 +211,7 @@ bool media_save_ini(void) {
     if (media_config.df0[0]) f_printf(&f, "df0=%s\n", NO_DRIVE(media_config.df0));
     if (media_config.df1[0]) f_printf(&f, "df1=%s\n", NO_DRIVE(media_config.df1));
     else if (media_config.drive1) f_printf(&f, "drives=2\n");
+    if (media_config.hdf[0]) f_printf(&f, "hdf=%s\n", NO_DRIVE(media_config.hdf));
 #undef NO_DRIVE
     f_printf(&f, "chip=%u\nslow=%u\n", media_config.chip_kb, media_config.slow_kb);
     f_printf(&f, "joykeys=%s\n", usb_amiga_joykeys_name(media_config.joykeys));
@@ -221,6 +223,71 @@ bool media_save_ini(void) {
     const bool ok = f_close(&f) == FR_OK;
     printf("media: %s %s\n", INI_PATH, ok ? "saved" : "NOT saved");
     return ok;
+}
+
+/* ── The IDE drive's hard-disk image ───────────────────────────────────── */
+/* Its FatFs file (with a sector buffer) in master PSRAM, free 0x140000 on:
+ * SRAM is full. */
+#define hdf_file (*(FIL *)(0x11000000u + 0x140000u))
+static bool hdf_is_open, hdf_dirty;
+static uint64_t hdf_dirty_since;
+volatile uint32_t media_hdf_reads, media_hdf_writes;
+
+/* Opens media_config.hdf; its 512-byte sectors (0: none). */
+static uint32_t hdf_open(void) {
+    if (hdf_is_open) { f_close(&hdf_file); hdf_is_open = false; }
+    hdf_dirty = false;
+    if (!media_config.hdf[0] || !media_mount()) return 0;
+    if (f_open(&hdf_file, media_config.hdf, FA_READ | FA_WRITE) != FR_OK &&
+        (!media_remount() || f_open(&hdf_file, media_config.hdf, FA_READ | FA_WRITE) != FR_OK)) {
+        printf("media: hard disk %s not found\n", media_config.hdf);
+        return 0;
+    }
+    hdf_is_open = true;
+    const uint32_t sectors = (uint32_t)(f_size(&hdf_file) / 512u);
+    printf("media: hard disk %s, %lu sectors (%lu KB)\n", media_config.hdf,
+           (unsigned long)sectors, (unsigned long)(sectors / 2u));
+    return sectors;
+}
+
+/* The slave's IDE drive wants blocks, or has written sectors. */
+static void serve_hdf(void) {
+    for (int guard = 0; guard < 16; guard++) {
+        if (!ctrl(LINK_OP_HDFREQ, 0, 0)) break;
+        const uint32_t kind = link_rx_hdr(sess)->arg0, arg = link_rx_hdr(sess)->arg1;
+        if (kind == 2) {
+            if (!link_m_bulk_recv(sess, buf, 512u)) break;
+            UINT n = 0;
+            if (!hdf_is_open || f_lseek(&hdf_file, (FSIZE_t)arg * 512u) != FR_OK ||
+                f_write(&hdf_file, buf, 512u, &n) != FR_OK || n != 512u)
+                printf("media: hard disk sector %lu not written\n", (unsigned long)arg);
+            media_hdf_writes++;
+            hdf_dirty = true;
+            hdf_dirty_since = time_us_64();
+            continue;
+        }
+        if (kind != 1 || !hdf_is_open) break;
+        UINT n = 0;
+        if (f_lseek(&hdf_file, (FSIZE_t)arg * LINK_HDF_BLOCK) != FR_OK ||
+            f_read(&hdf_file, buf, LINK_HDF_BLOCK, &n) != FR_OK)
+            n = 0;
+        memset(buf + n, 0, LINK_HDF_BLOCK - n);   /* past the end: zeros */
+        media_hdf_reads++;
+        const bool ok = link_m_send_ctrl(sess, LINK_OP_HDFDATA, arg, LINK_HDF_BLOCK, NULL, 0) &&
+                        link_m_bulk_send(sess, buf, LINK_HDF_BLOCK) && link_m_recv_ctrl(sess) &&
+                        link_rx_hdr(sess)->op == (LINK_OP_HDFDATA | 1u) && link_rx_hdr(sess)->arg0;
+        if (!ok) {
+            printf("media: hard disk block %lu not delivered\n", (unsigned long)arg);
+            break;
+        }
+    }
+}
+
+bool media_set_hdf(const char *path) {
+    if (!strcmp(path, "none")) media_config.hdf[0] = 0;
+    else prefix_path(media_config.hdf, sizeof media_config.hdf, path);
+    media_save_ini();
+    return media_boot();
 }
 
 bool media_boot(void) {
@@ -242,11 +309,18 @@ bool media_boot(void) {
     if (media_config.ntsc) flags |= LINK_BOOT_NTSC;
     else if (!media_config.display480) flags |= LINK_BOOT_ROWS256;
     if (media_config.floppy_real) flags |= LINK_BOOT_FLOPPY_REAL;
+    /* The IDE drive's image stays on the card (served as the slave asks,
+     * serve_hdf()); its cache takes DF1's image area on the slave. */
+    const uint32_t hdf_sectors = hdf_open();
     for (int d = 0; d < 2 && ok; d++) {
         const char *path = d ? media_config.df1 : media_config.df0;
         scp_close(&scp[d]);
         cache_reset(d);
         if (!path[0]) continue;
+        if (d && hdf_sectors && !is_scp(path)) {
+            printf("media: DF1 image left out: the hard disk's cache uses its memory\n");
+            continue;
+        }
         if (is_scp(path)) {
             if (scp_open(&scp[d], path, IPF_INDEX(d)) || (media_remount() && scp_open(&scp[d], path, IPF_INDEX(d))))
                 flags |= d ? LINK_BOOT_DF1_EXT : LINK_BOOT_DF0_EXT;
@@ -254,7 +328,7 @@ bool media_boot(void) {
             flags |= d ? LINK_BOOT_DF1_DISK : LINK_BOOT_DF0_DISK;
         }
     }
-    if (ok) ok = ctrl(LINK_OP_BOOT, flags, 0);
+    if (ok) ok = ctrl(LINK_OP_BOOT, flags, hdf_sectors);
     printf("media: boot %s\n", ok ? "sent" : "FAILED");
     return ok;
 }
@@ -447,6 +521,15 @@ static void prefetch_step(void) {
 }
 
 void media_poll(void) {
+    if (stream_hdf_wanted) {
+        stream_hdf_wanted = false;
+        serve_hdf();
+    }
+    /* Written sectors reach the card's FAT a second after the last. */
+    if (hdf_dirty && time_us_64() - hdf_dirty_since > 1000000u) {
+        hdf_dirty = false;
+        f_sync(&hdf_file);
+    }
     if (stream_track_wanted) {
         stream_track_wanted = false;
         serve_tracks();

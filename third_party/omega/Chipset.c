@@ -412,6 +412,13 @@ void copcon(uint16_t  value){
 
 void serdat(uint16_t value){
     chipset.serdat = value;
+#ifndef PICO_BUILD
+    {   // frank-amiga native: OMEGA_SERIAL=1 prints what the Amiga sends
+        static int on = -1;
+        if (on < 0) on = getenv("OMEGA_SERIAL") != NULL;
+        if (on) { const int c = value & 0xff; if (c == '\n' || (c >= 32 && c < 127)) { fputc(c, stdout); if (c == '\n') fflush(stdout); } }
+    }
+#endif
 #ifdef OMEGA_KICKSMASH_SIM
     if ((value & 0xff) == '\n' || ((value & 0xff) >= 32 && (value & 0xff) < 127))
         fputc(value & 0xff, stdout);
@@ -972,9 +979,12 @@ void spr7ptl(uint16_t value){
 // Sprite DMA (DMA.c) writes them through these handlers like the CPU does.
 uint8_t spriteArmed;
 #define SPRITE_REGISTERS(n) \
-void spr##n##pos(uint16_t value){ chipset.spr##n##pos = value; } \
+void spr##n##pos(uint16_t value){ \
+    if ((spriteArmed >> (n)) & 1u) dmaSpritePosWrite(n); \
+    chipset.spr##n##pos = value; dmaSpriteControlWritten(n); } \
 void spr##n##ctl(uint16_t value){ \
-    chipset.spr##n##ctl = value; spriteArmed &= (uint8_t)~(1u << (n)); } \
+    chipset.spr##n##ctl = value; spriteArmed &= (uint8_t)~(1u << (n)); \
+    dmaSpriteControlWritten(n); } \
 void spr##n##data(uint16_t value){ \
     chipset.spr##n##data = value; spriteArmed |= (uint8_t)(1u << (n)); } \
 void spr##n##datb(uint16_t value){ chipset.spr##n##datb = value; }

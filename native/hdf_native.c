@@ -52,6 +52,11 @@ uint8_t *gayleDiskBuffer(void) {
 int gayleDiskRead(uint32_t lba, uint8_t *buffer) {
     if (hdf_fd < 0 || lba >= hdf_sectors)
         return -1;
+    {   // OMEGA_HDF_TRACE: the reads, with a count
+        static long n;
+        if (getenv("OMEGA_HDF_TRACE") && (++n <= 64 || n % 500 == 0))
+            { extern unsigned long native_frame_counter; printf("  HDF read #%ld lba %u vbl %lu\n", n, lba, native_frame_counter); }
+    }
     return pread(hdf_fd, buffer, 512, (off_t)lba * 512) == 512 ? 0 : -1;
 }
 
@@ -59,4 +64,24 @@ int gayleDiskWrite(uint32_t lba, const uint8_t *buffer) {
     if (hdf_fd < 0 || lba >= hdf_sectors)
         return -1;
     return pwrite(hdf_fd, buffer, 512, (off_t)lba * 512) == 512 ? 0 : -1;
+}
+
+// OMEGA_HDF_ASYNC=<frames>: a 4 KB block not read before arrives that many
+// frames after it is asked for, as on the board (slave/src/hdf.c), so the
+// drive's busy wait can be tested here; else every sector at once.
+static unsigned char hdf_have[1u << 16];   // per block: 0 no, 1 asked, 2 here
+static unsigned long hdf_asked_at[1u << 16];
+int gayleDiskReady(uint32_t lba, uint32_t n) {
+    static long delay = -2;
+    if (delay == -2) { const char *e = getenv("OMEGA_HDF_ASYNC"); delay = e ? atol(e) : -1; }
+    if (delay < 0) return 1;
+    extern unsigned long native_frame_counter;
+    if (!n) n = 1;
+    for (uint32_t b = lba / 8u; b <= (lba + n - 1u) / 8u && b < (1u << 16); b++) {
+        if (hdf_have[b] == 2) continue;
+        if (!hdf_have[b]) { hdf_have[b] = 1; hdf_asked_at[b] = native_frame_counter; }
+        if (native_frame_counter < hdf_asked_at[b] + (unsigned long)delay) return 0;
+        hdf_have[b] = 2;
+    }
+    return 1;
 }

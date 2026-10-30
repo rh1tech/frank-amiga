@@ -44,6 +44,24 @@ uint32_t gayleDiskSectors(void);
 uint8_t *gayleDiskBuffer(void);
 int gayleDiskRead(uint32_t lba, uint8_t *buffer);
 int gayleDiskWrite(uint32_t lba, const uint8_t *buffer);
+// frank-amiga: whether sectors [lba, lba + n) can be read at once; if not
+// the backend fetches them and the drive stays busy until they can (the
+// board: from the master's card, slave/src/hdf.c). gayleService() goes on
+// with a waiting transfer; call it when data arrived or now and then.
+int gayleDiskReady(uint32_t lba, uint32_t n);
+void gayleService(void);
+// On the board the IDE interrupt is raised by the chipset's core: set
+// here (the CPU's core), taken by gayleTakeInterrupt() (DMA.c, each line).
+extern volatile int gayleIntreqPending;
+extern volatile uint32_t gayleIrqsRaised, gayleIrqsTaken;
+static inline void gayleTakeInterrupt(void) {
+    if (gayleIntreqPending) {
+        void intreq(uint16_t value);
+        gayleIntreqPending = 0;
+        gayleIrqsTaken++;
+        intreq(0x8008);
+    }
+}
 #endif
 
 #endif /* Gayle_h */

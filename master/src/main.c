@@ -392,6 +392,15 @@ static void cmd_kick(int argc, char **argv) {
 }
 
 /* df0 <path>: change the disk in DF0 while running. */
+/* hdf <path>|none: the IDE drive's hard-disk image (saved, cold start). */
+static void cmd_hdf(int argc, char **argv) {
+    if (argc < 2) {
+        printf("hdf=%s\n", media_config.hdf[0] ? media_config.hdf : "none");
+        return;
+    }
+    if (media_set_hdf(argv[1])) wait_slave_and_stream(); else stream_start();
+}
+
 static void cmd_df0(int argc, char **argv) {
     if (argc < 2) { printf("df0=%s\n", media_config.df0); return; }
     media_insert(0, argv[1]);
@@ -522,6 +531,7 @@ static const console_cmd_t cmds[] = {
     { "kick",   cmd_kick,   "kick <path>: change Kickstart and cold-start" },
     { "ext",    cmd_kick,   "ext <path|none>: extended ROM and cold-start" },
     { "df0",    cmd_df0,    "df0 <path>: change the disk in DF0" },
+    { "hdf",    cmd_hdf,    "hdf <path>|none: the IDE hard disk image (RDB), saves, cold-starts" },
     { "df1",    cmd_df1,    "df1 <path>: change the disk in DF1" },
     { "sdput",  cmd_sdput,  "sdput <psram off hex> <bytes> <path>: save to SD" },
     BRINGUP_COMMANDS

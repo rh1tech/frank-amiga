@@ -32,6 +32,7 @@
 #include "host_link.h"
 #include "link_pump.h"
 #include "upload.h"
+#include "hdf.h"
 #include "parallel.h"
 #include "savestate.h"
 extern volatile uint32_t host_dpf_rows;
@@ -246,7 +247,7 @@ volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
 #ifdef FRANK_PROF
-#define PROF_RING 96u
+#define PROF_RING 64u
 volatile uint32_t prof_ring[PROF_RING][13], prof_ring_pos;
 extern volatile uint32_t prof_c0_dma, prof_mfm_cyc_sum, prof_blit_cyc_sum;
 #endif
@@ -586,6 +587,7 @@ int main(void) {
         floppyRealSpeed = (bf & LINK_BOOT_FLOPPY_REAL) != 0;
         /* The machine: an A1200 (AGA, 68EC020 at 14 MHz) or an A500. */
         omegaAga = (bf & LINK_BOOT_A1200) != 0;
+        hdf_init(upload_hdf_sectors());   /* the IDE drive, if the master has an image */
         omegaCpuShift = omegaAga ? 2 : 1;
         dmaVideoStandardInit((bf & LINK_BOOT_ROWS256) ? 256 : 240);
         printf("Video: %s (%d lines)\n", OMEGA_VIDEO_NAME, OMEGA_VIDEO_FRAME_LINES);

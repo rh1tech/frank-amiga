@@ -118,6 +118,7 @@ static struct {
     unsigned pos;               // byte position in the buffer
     int identify;               // the buffer holds IDENTIFY data
     uint8_t *buffer;            // one sector, from gayleDiskBuffer()
+    int waiting;                // a read block waits for its data: 1 + interrupt
 } ata = { .status = ATA_SR_DRDY | ATA_SR_DSC, .heads = ATA_HEADS,
           .spt = ATA_SPT };
 
@@ -131,14 +132,23 @@ int gayleInterruptPending(void) {
 
 // The IDE line latches Gayle's IRQ bit on its rising edge; an enabled
 // pending bit holds INT2.
+volatile int gayleIntreqPending;
+volatile uint32_t gayleIrqsRaised, gayleIrqsTaken;
+
 static void gayleUpdateInterrupt(void) {
     static int line;
     const int now = gayleIdeLine();
     if (now && !line)
         gayleIrq |= GAYLE_IRQ_IDE;
     line = now;
-    if (gayleInterruptPending())
+    if (gayleInterruptPending()) {
+#if defined(FRANK_PARALLEL) || defined(FRANK_NATIVE_BOARD)
+        gayleIrqsRaised++;
+        gayleIntreqPending = 1;     // the chipset's core raises it (Gayle.h)
+#else
         intreq(0x8008);
+#endif
+    }
 }
 
 static void ataInterrupt(void) {
@@ -258,12 +268,30 @@ static int ataLoadSector(void) {
 // after the first (the host writes the first without waiting).
 static void ataStartBlock(int interrupt) {
     ata.inBlock = ata.left < ata.block ? ata.left : ata.block;
+    // frank-amiga: a block whose sectors are not at hand yet keeps the
+    // drive busy until they are (gayleService()).
+    if (ata.xfer == XFER_READ && ata.lba < ataSectors() &&
+        !gayleDiskReady(ata.lba, ata.inBlock)) {
+        ata.waiting = 1 + (interrupt != 0);
+        ata.status = ATA_SR_BSY;
+        return;
+    }
     if (ata.xfer == XFER_READ && !ataLoadSector())
         return;
     ata.pos = 0;
     ata.status = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
     if (interrupt)
         ataInterrupt();
+}
+
+void gayleService(void) {
+    if (!ata.waiting || ata.xfer != XFER_READ)
+        return;
+    if (!gayleDiskReady(ata.lba, ata.inBlock))
+        return;
+    const int interrupt = ata.waiting - 1;
+    ata.waiting = 0;
+    ataStartBlock(interrupt);
 }
 
 static void ataStartTransfer(int xfer, unsigned block) {
@@ -319,6 +347,7 @@ static void ataCommand(uint8_t command) {
     ata.irq = 0;
     ata.error = 0;
     ata.identify = 0;
+    ata.waiting = 0;
     if (!ataSectors()) {
         ataAbort(ATA_ER_ABRT);
         return;
@@ -390,6 +419,7 @@ static void ataCommand(uint8_t command) {
 
 static void ataReset(void) {
     ata.xfer = XFER_NONE;
+    ata.waiting = 0;
     ata.error = 0x01;
     ata.nsector = ata.sector = 1;
     ata.lcyl = ata.hcyl = 0;

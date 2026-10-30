@@ -30,6 +30,7 @@
 #define LINK_STREAM_WORDS_DIRTY  0x8000u
 /* In `words`: a flux-image drive wants a track (link_proto.h TRACKREQ). */
 #define LINK_STREAM_WORDS_TRACK  0x4000u
+#define LINK_STREAM_WORDS_HDF    0x2000u   /* the IDE drive wants service (HDFREQ) */
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

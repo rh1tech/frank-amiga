@@ -35,6 +35,7 @@
 #include "debug.h"
 
 #include "Floppy.h"
+#include "Gayle.h"
 #include "Collision.h"
 #include "VideoStandard.h"
 #include "Machine.h"
@@ -713,7 +714,12 @@ static void advanceBitplanePointers(void) {
     // loads the pointers above; the last frame's five planes' modulos on
     // those 65 lines moved its globe 160 pixels left, wrapping into the
     // next interleaved plane's row.
+    // frank-amiga: nor with bitplane DMA off (DMACON BPLEN/DMAEN): no
+    // slots, no modulo. Castlevania AGA turns it off between its title's
+    // two screens and loads the second's pointers meanwhile; the last
+    // lines' extra modulo moved planes 1-5 a line apart from plane 6.
     if (!bitplaneLine.inDisplayWindow || !bitplaneLine.enabledMask ||
+        (chipset.dmaconr & 0x300) != 0x300 ||
         (hostDirectActive && !omegaDdfIsFullWidth(chipset.ddfstrt)))
         return;
     fetched = bitplaneLine.fetchEligibleMask != 0
@@ -1342,6 +1348,7 @@ static void dmaUpdateLineState(void) {
 
 static void spriteFrameStart(void);
 static void spriteRenderLine(void);
+static void spriteEventsClear(void);
 // Raster row of this line's bitplane blocks, or -1 (no block this line).
 static int spriteLineRow = -1;
 
@@ -1465,6 +1472,10 @@ static void __attribute__((noinline)) dmaEndOfLine(void) {
                           bitplaneLine.hiresWords) != 0);
     }
     dmaIdleCacheValid = 0;   // the Copper's comparisons depend on the line
+    spriteEventsClear();     // writes after the line's sprites were drawn
+#if OMEGA_ENABLE_IDE && (defined(FRANK_PARALLEL) || defined(FRANK_NATIVE_BOARD))
+    gayleTakeInterrupt();    // raised on the CPU's core (Gayle.h)
+#endif
     internal.hPos = 0;
     if (OMEGA_VIDEO_LONG_LINES)
         lineLast ^= SLOT_LAST ^ (SLOT_LAST - 1);   // long and short alternate
@@ -2400,6 +2411,50 @@ static inline int spriteVStop(const uint16_t *r) {
     return (r[1] >> 8) | ((r[1] & 0x2) << 7);
 }
 
+// frank-amiga: SPRxPOS rewritten along the line. Denise starts a sprite's
+// shifter each time its horizontal comparator matches, so a position the
+// beam passes before the next write shows, and the next match restarts the
+// shifter: Castlevania AGA's title and stages draw their cloud bands with
+// sprites 6/7 (64 pixels wide) moved 16 times a line by the Copper. Each
+// write keeps the old position and the beam (lores pixels) at the write.
+#define SPR_EV_MAX 24
+static uint8_t sprEvCount[8];
+static uint16_t sprEvValue[8][SPR_EV_MAX];
+static int16_t sprEvBeam[8][SPR_EV_MAX];
+
+static inline int spriteHStart(const uint16_t *r) {
+    return ((r[0] & 0xff) << 1) | (r[1] & 1);
+}
+
+void dmaSpritePosWrite(unsigned n) {
+    const unsigned c = sprEvCount[n];
+    if (n > 7u || c >= SPR_EV_MAX)
+        return;
+    sprEvValue[n][c] = (uint16_t)spriteHStart(spriteRegisters(n));
+    sprEvBeam[n][c] = (int16_t)(2 * (int)internal.hPos);   // lores pixels
+    sprEvCount[n] = (uint8_t)(c + 1u);
+}
+
+// As Agnus (WinUAE's sprstartstop()): a POS/CTL write on the line VSTART
+// names starts the sprite's data DMA from the next slot (Castlevania AGA's
+// Copper loads them on that very line, after the sprite's slots), one on
+// its VSTOP line ends it. Not while its own DMA reads the control words.
+void dmaSpriteControlWritten(unsigned n) {
+    if (n > 7u || spriteLineFetch[n] == SPRITE_FETCH_CONTROL ||
+        spriteState[n] == SPRITE_CONTROL)
+        return;
+    const uint16_t *r = spriteRegisters(n);
+    if (internal.vPos == spriteVStop(r))
+        spriteState[n] = SPRITE_WAIT;
+    else if (internal.vPos == spriteVStart(r))
+        spriteState[n] = SPRITE_ACTIVE;
+}
+
+static void spriteEventsClear(void) {
+    for (unsigned n = 0; n < 8; ++n)
+        sprEvCount[n] = 0;
+}
+
 static void spriteFrameStart(void) {
     for (unsigned n = 0; n < 8; ++n)
         spriteState[n] = SPRITE_CONTROL;
@@ -2422,6 +2477,11 @@ void spriteCycle(void){
             fetch = SPRITE_FETCH_CONTROL;
             break;
         case SPRITE_WAIT:
+        case SPRITE_DONE:
+            // frank-amiga: Agnus has no "done": after POS/CTL of 0 it
+            // keeps comparing VSTART with the beam, and a VSTART the
+            // Copper or CPU writes later starts the sprite (Castlevania
+            // AGA loads SPR6/7POS/CTL/PT by Copper below a list end).
             if (internal.vPos == spriteVStart(r)) {
                 spriteState[n] = SPRITE_ACTIVE;
                 fetch = internal.vPos == spriteVStop(r)
@@ -2431,6 +2491,14 @@ void spriteCycle(void){
         case SPRITE_ACTIVE:
             fetch = internal.vPos == spriteVStop(r)
                   ? SPRITE_FETCH_CONTROL : SPRITE_FETCH_DATA;
+            // AGA SSCAN2 with the sprite's SH8 (POS bit 7) set: its lines
+            // are doubled, data DMA on every other line (WinUAE).
+            if (fetch == SPRITE_FETCH_DATA && omegaAga &&
+                (internal.fmode & 0x8000u) && (r[0] & 0x80u) &&
+                ((internal.vPos ^ spriteVStart(r)) & 1)) {
+                spriteArmed |= (uint8_t)(1u << n);
+                fetch = SPRITE_FETCH_NONE;
+            }
             break;
         default:
             break;
@@ -2493,7 +2561,32 @@ static void spriteDrawArgb(int row, int x, int colour_base, int attached,
 // numbered sprites are in front; an odd sprite with ATT set joins its even
 // partner as one 15-colour sprite. BPLCON2 (PF2P, single playfield) puts
 // sprite pairs at or above its code behind the playfield.
+static void spriteRenderLineEvents(void);
 static void spriteRenderLine(void) {
+    spriteRenderLineEvents();
+    spriteEventsClear();
+}
+
+// The positions sprite n showed at along the line, in beam order (see
+// dmaSpritePosWrite()): the last written alone if it was not moved.
+static int spriteMatches(unsigned n, int now, int *m) {
+    const int count = sprEvCount[n];
+    if (!count) {
+        m[0] = now;
+        return 1;
+    }
+    int k = 0;
+    for (int i = 0; i <= count; ++i) {
+        const int v = i < count ? sprEvValue[n][i] : now;
+        const int from = i ? sprEvBeam[n][i - 1] : -0x8000;
+        const int to = i < count ? sprEvBeam[n][i] : 0x7fff;
+        if (v >= from && v < to)
+            m[k++] = v;
+    }
+    return k;
+}
+
+static void spriteRenderLineEvents(void) {
     const int row = spriteLineRow;
     if (row < 0 || row >= HOST_RASTER_H || !spriteArmed)
         return;
@@ -2555,11 +2648,37 @@ static void spriteRenderLine(void) {
             const unsigned width = agaSpriteWords();
             const unsigned esprm = omegaAga ? (internal.bplcon4 >> 4) & 15u : 1u;
             const unsigned osprm = omegaAga ? internal.bplcon4 & 15u : 1u;
+            // Each match restarts the shifter: a copy ends where the next
+            // one starts (attached pairs: their last position).
+            int matches[2 * (SPR_EV_MAX + 1)];
+            int nm = attached ? (matches[0] = is_odd ? hs_odd : hs_even, 1)
+                              : spriteMatches(sn, is_odd ? hs_odd : hs_even, matches);
+            // AGA FMODE SSCAN2: horizontal bit 8 is ignored and the sprite
+            // shows twice, 256 lores pixels apart (WinUAE decide_sprites2();
+            // Castlevania AGA covers its 288-pixel sky with four 64-pixel
+            // sprites so).
+            if (omegaAga && (internal.fmode & 0x8000u)) {
+                for (int i = 0; i < nm; ++i)
+                    matches[i] &= ~0x100;
+                for (int i = 0; i < nm; ++i)
+                    matches[nm + i] = matches[i] | 0x100;
+                nm *= 2;
+                for (int i = 1; i < nm; ++i)     // in beam order
+                    for (int j = i; j > 0 && matches[j - 1] > matches[j]; --j) {
+                        const int t = matches[j]; matches[j] = matches[j - 1]; matches[j - 1] = t;
+                    }
+            }
+            for (int mi = 0; mi < nm; ++mi) {
+            const int limit = mi + 1 < nm ? matches[mi + 1] : 0x7fff;
             for (unsigned piece = 0; piece < width; ++piece) {
-            const int hstart = (is_odd ? hs_odd : hs_even) + 16 * (int)piece;
+            const int hstart = matches[mi] + 16 * (int)piece;
+            if (hstart >= limit)
+                break;
             const int x = 2 * (hstart - first) + shift;
             // Clip to the display window: bit 15 is at hstart.
             uint32_t mask = 0xffffu;
+            if (hstart + 16 > limit)
+                mask &= (0xffffu << (hstart + 16 - limit)) & 0xffffu;
             if (hstart < diw_start)
                 mask &= diw_start - hstart >= 16 ? 0u
                       : 0xffffu >> (diw_start - hstart);
@@ -2595,6 +2714,7 @@ static void spriteRenderLine(void) {
             else {
                 paletteArgbSync();
                 spriteDrawArgb(row, x, base, att, behind, a, b, c, d);
+            }
             }
             }
         }

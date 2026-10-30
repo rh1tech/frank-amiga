@@ -41,6 +41,7 @@ add_executable(frank-amiga-slave
     src/host_link.c
     src/link_pump.c
     src/upload.c
+    src/hdf.c
     src/savestate.c
     src/cpu/m68k_loop.S
     src/cpu/m68k_asm.c
@@ -66,6 +67,7 @@ target_compile_definitions(frank-amiga-slave PRIVATE ${FRANK_DEFINITIONS}
     FRANK_TRACE_EXCEPTIONS=1     # Alert recorder (main.c)
     OMEGA_DYNAMIC_FIRST_LINE=1   # keep overscan bitplanes in 640x480's 240 rows
     OMEGA_ENABLE_SDCARD=0
+    OMEGA_ENABLE_IDE=1           # Gayle IDE, the image on the master's card (src/hdf.c)
     OMEGA_ENABLE_FLASH_FLOPPY=0
     OMEGA_ENABLE_USB_HOST=0
     OMEGA_FAST_RAM=1             # Zorro II Fast RAM, offered on an A1200 only

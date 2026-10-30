@@ -128,4 +128,11 @@ int blitterLineCycle();
 // (each plane's fetches, the Copper's words): SRAM bank heat (main.c).
 extern uint32_t dmaPlaneFetches[8], dmaCopperFetches;
 
+// frank-amiga: SPRxPOS is about to be written while sprite n is armed
+// (Chipset.c): the line keeps the old position and the beam then
+// (spriteRenderLine()).
+void dmaSpritePosWrite(unsigned n);
+// SPRxPOS or SPRxCTL was written (CPU, Copper or the sprite's own DMA).
+void dmaSpriteControlWritten(unsigned n);
+
 #endif /* DMA_h */

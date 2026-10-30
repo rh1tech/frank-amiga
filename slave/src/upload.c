@@ -25,6 +25,7 @@
 #include "host_link.h"
 #include "link_proto.h"
 #include "../omega/Floppy.h"
+#include "hdf.h"
 
 #define REC_MAGIC 0x55504c44u   /* "UPLD" */
 
@@ -33,6 +34,7 @@ typedef struct {
     uint32_t size[5];           /* by LINK_UP_* target */
     uint32_t crc[5];
     uint32_t boot_flags;        /* LINK_BOOT_*, from the last BOOT */
+    uint32_t hdf_sectors;       /* the IDE drive's image (BOOT arg1), 0: none */
     uint32_t check;             /* XOR of the above with the magic */
 } upload_rec_t;
 
@@ -43,7 +45,7 @@ static volatile upload_rec_t *rec(void) {
 static uint32_t rec_check(const volatile upload_rec_t *r) {
     uint32_t x = r->magic;
     for (int i = 0; i < 5; i++) x ^= r->size[i] ^ (r->crc[i] * 2654435761u);
-    return x ^ r->boot_flags * 0x9E3779B1u;
+    return x ^ r->boot_flags * 0x9E3779B1u ^ r->hdf_sectors * 0x85EBCA6Bu;
 }
 
 static uint8_t *target_base(uint32_t target) {
@@ -184,6 +186,7 @@ bool upload_handle(link_session_t *s, uint16_t op) {
         volatile upload_rec_t *r = rec();
         if (r->magic == REC_MAGIC && r->check == rec_check(r)) {
             r->boot_flags = h->arg0;
+            r->hdf_sectors = h->arg1;
             r->check = rec_check(r);
         }
         link_s_send_ctrl(s, LINK_OP_BOOT | 1, 0, 0, NULL, 0);
@@ -238,6 +241,21 @@ bool upload_handle(link_session_t *s, uint16_t op) {
         link_s_send_ctrl(s, LINK_OP_TRACKDATA | 1, ok, 0, NULL, 0);
         return true;
     }
+    case LINK_OP_HDFREQ: {
+        uint32_t arg = 0;
+        const uint8_t *sector = NULL;
+        const uint32_t kind = hdf_request(&arg, &sector);
+        link_s_send_ctrl(s, LINK_OP_HDFREQ | 1, kind, arg, NULL, 0);
+        if (kind == 2 && link_s_bulk_send(s, sector, 512u))
+            hdf_sector_sent();
+        return true;
+    }
+    case LINK_OP_HDFDATA: {
+        const bool ok = h->arg1 == LINK_HDF_BLOCK && link_s_bulk_recv(s, bounce, LINK_HDF_BLOCK);
+        if (ok) hdf_block(h->arg0, bounce);
+        link_s_send_ctrl(s, LINK_OP_HDFDATA | 1, ok, 0, NULL, 0);
+        return true;
+    }
     case LINK_OP_INSERT:
         insert_ext = h->arg1 == 2;
         eject_only = h->arg1 == 0;
@@ -265,6 +283,11 @@ const uint8_t *upload_rom(uint32_t *size) {
 const uint8_t *upload_ext_rom(void) {
     return rec_valid(LINK_UP_EXT) && rec()->size[LINK_UP_EXT] == 0x80000u
          ? target_base(LINK_UP_EXT) : NULL;
+}
+
+uint32_t upload_hdf_sectors(void) {
+    const volatile upload_rec_t *r = rec();
+    return r->magic == REC_MAGIC && r->check == rec_check(r) ? r->hdf_sectors : 0;
 }
 
 uint32_t upload_boot_flags(void) {

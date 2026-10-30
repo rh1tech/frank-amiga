@@ -165,11 +165,23 @@ void cpu_execute(){
 extern int dmaInCatchUp;
 static inline void setIrq(unsigned int level){
 #ifdef FRANK_PARALLEL
-    // The chipset runs on the other core: always at the CPU's next
-    // instruction (slave/src/parallel.h).
-    m68k_set_irq_deferred(level);
+    // The chipset runs on the other core: a lower level at the CPU's next
+    // slot publish, a raised one at the second (m68k_loop.S), as Paula's
+    // IPL output lags INTREQ: a loop polling INTREQR sees the bit first.
+    static unsigned int last;
+    const unsigned int raised = level > last;
+    last = level;
+    if (raised) m68k_set_irq_late(level, 2);
+    else m68k_set_irq_deferred(level);
 #else
+    // A level the chipset raised by itself reaches the CPU a few
+    // instructions late (m68k_set_irq_late()), as Paula's IPL output does;
+    // a lower level (cleared bits) at once.
+    static unsigned int last;
+    const unsigned int raised = level > last;
+    last = level;
     if (dmaInCatchUp) m68k_set_irq_deferred(level);
+    else if (raised) m68k_set_irq_late(level, 3);
     else m68k_set_irq(level);
 #endif
 }

@@ -25,6 +25,7 @@
 #include "host_link.h"
 #include "HostRing.h"
 #include "upload.h"
+#include "hdf.h"
 #include "../omega/Floppy.h"
 #include "../omega/m68k.h"
 #include "../omega/DMA.h"
@@ -201,7 +202,8 @@ static void fill_chunk(bool resync) {
     h->seq = ++chunk_seq;
     int td, tt;
     h->words = (uint16_t)(n | (floppyDirty[0] | floppyDirty[1] ? LINK_STREAM_WORDS_DIRTY : 0u) |
-                          (floppyTrackWanted(&td, &tt) ? LINK_STREAM_WORDS_TRACK : 0u));
+                          (floppyTrackWanted(&td, &tt) ? LINK_STREAM_WORDS_TRACK : 0u) |
+                          (hdf_wanted() ? LINK_STREAM_WORDS_HDF : 0u));
     h->frame_off = frame_off;
     h->check = check ^ chunk_seq;
     pump_words += n;

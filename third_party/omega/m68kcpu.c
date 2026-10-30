@@ -669,9 +669,24 @@ void m68k_set_irq_deferred(unsigned int int_level)
 	m68ki_irq_deferred = 1;
 }
 
+/* frank-amiga: a level the chipset raised on its own (not during a
+   register access): taken `instructions` instruction boundaries later.
+   Paula asserts the IPL lines a few colour clocks after the INTREQ bit is
+   set, and the CPU takes the interrupt only then: a loop polling INTREQR
+   sees the bit although the OS's handler would clear it (Castlevania AGA
+   waits for VERTB so, with the OS's level 3 server running). The C loop
+   counts it down; the board's assembly loop takes a pending level at its
+   next slot publish, up to 16 cycles later, anyway. */
+void m68k_set_irq_late(unsigned int int_level, int instructions)
+{
+	CPU_INT_LEVEL = int_level << 8;
+	if(!m68ki_irq_deferred || m68ki_irq_deferred > instructions)
+		m68ki_irq_deferred = instructions;
+}
+
 int m68k_execute(int num_cycles)
 {
-	if(m68ki_irq_deferred)
+	if(m68ki_irq_deferred && (m68ki_irq_deferred == 1 || CPU_STOPPED))
 	{
 		m68ki_irq_deferred = 0;
 		m68ki_check_interrupts();
@@ -743,11 +758,8 @@ static int __attribute__((noinline)) m68k_execute_running(int num_cycles)
 			/* Call external hook to peek at CPU */
 			m68ki_instr_hook(); /* auto-disable (see m68kcpu.h) */
 
-			if(m68ki_irq_deferred)
-			{
-				m68ki_irq_deferred = 0;
+			if(m68ki_irq_deferred && --m68ki_irq_deferred == 0)
 				m68ki_check_interrupts();
-			}
 
 			/* Record previous program counter */
 			REG_PPC = REG_PC;

@@ -448,6 +448,8 @@ int main(int argc, char **argv) {
 
     int dumpIndex = 0;
     for (long it = 0; it < iterations; ++it) {
+        extern void gayleService(void);
+        gayleService();   // a read waiting for its data (OMEGA_HDF_ASYNC)
 #ifdef HAVE_SDL2
         if (sdl_display_poll()) break;
 #endif

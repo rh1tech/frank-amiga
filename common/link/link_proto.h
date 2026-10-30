@@ -75,7 +75,18 @@ enum {
     LINK_OP_TRACKREQ     = 0x0080,
     LINK_OP_TRACKDATA    = 0x0082,
     LINK_OP_DOWNLOAD     = 0x007C,
+    /* The IDE drive's hard-disk image (A1200 Gayle), on the master's card
+     * (the stream's chunks carry LINK_STREAM_WORDS_HDF while the slave
+     * wants something; BOOT arg1 = the image's 512-byte sectors):
+     *   HDFREQ   the ack's arg0 = 0 nothing, 1 a block is wanted (arg1 =
+     *            block, LINK_HDF_BLOCK bytes), 2 a written sector (arg1 =
+     *            LBA, then its 512 bytes as a bulk from the slave)
+     *   HDFDATA  arg0 = block, arg1 = bytes (LINK_HDF_BLOCK), then the bulk
+     *            from the master */
+    LINK_OP_HDFREQ       = 0x0084,
+    LINK_OP_HDFDATA      = 0x0086,
 };
+#define LINK_HDF_BLOCK 4096u
 #define LINK_DISK_TRACKS 160u
 #define LINK_TRACK_BYTES (11u * 512u)
 

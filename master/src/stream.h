@@ -31,5 +31,6 @@ bool stream_input(uint8_t type, uint8_t a, uint8_t b, uint8_t c);
 extern volatile bool stream_disk_dirty;
 /* Set when a flux-image drive wants a track (media_poll() sends it). */
 extern volatile bool stream_track_wanted;
+extern volatile bool stream_hdf_wanted;     /* the IDE drive wants service */
 
 #endif

@@ -12,6 +12,7 @@
 
 typedef struct {
     char kick[256], ext[256], df0[256], df1[256];
+    char hdf[256];              /* the IDE drive's hard-disk image (RDB), "" none */
     bool drive1;                /* DF1 connected (also when df1 is set) */
     uint8_t joykeys;            /* usb_amiga.h JOYKEYS_* */
     bool meter;                 /* performance meter shown (osd.h) */
@@ -54,5 +55,8 @@ uint32_t media_flux_dump(int drive, int track, uint32_t *timing);
 /* Main loop: saves written disk tracks back to their ADF files. */
 void media_poll(void);
 bool media_sdput(uint32_t psram_offset, uint32_t size, const char *path);
+
+/* hdf <path>|none: the IDE drive's image (saved to the ini; cold start). */
+bool media_set_hdf(const char *path);
 
 #endif

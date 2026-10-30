@@ -26,6 +26,8 @@ const uint8_t *upload_rom(uint32_t *size);
 const uint8_t *upload_ext_rom(void);
 /* LINK_BOOT_* flags the master booted us with. */
 uint32_t upload_boot_flags(void);
+/* The IDE drive's image size in sectors (BOOT arg1), 0: none. */
+uint32_t upload_hdf_sectors(void);
 /* The uploaded disk for DF0 / DF1, or NULL. */
 const uint8_t *upload_df(int drive);
 

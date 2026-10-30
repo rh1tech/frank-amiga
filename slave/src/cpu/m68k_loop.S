@@ -23,10 +23,10 @@
  * the shared globals cost the loop a third of its time in Roots' precalc):
  *   par_cpu_slot = par_cpu_base + ((par_cpu_odd + initial - remaining)
  *                  >> omegaCpuShift) for the chipset's core (parallel.h),
- *   and a deferred interrupt is taken (m68k_set_irq_deferred(); the C
- *   loop took it before the next instruction: now up to PUBLISH_CYCLES
- *   later, within the CPU's lead over the chipset). m68k_execute() takes
- *   one before the slice.
+ *   and a deferred interrupt's count goes down, taken at 0 (1:
+ *   m68k_set_irq_deferred(), at this publish; 2: m68k_set_irq_late(), a
+ *   raised level, at the next: a loop polling INTREQR sees the bit as on
+ *   the hardware). m68k_execute() takes a count of 1 before the slice.
  */
 #include "m68k_asm.h"
 
@@ -172,8 +172,10 @@ m68k_asm_run:
     ldr     r2, [r1]
     cmp     r2, #0
     beq     .Lpublish_done
-    movs    r2, #0
+    /* It counts publishes down (m68k_set_irq_late()): taken at 0 */
+    subs    r2, r2, #1
     str     r2, [r1]
+    bne     .Lpublish_done
     bl      m68k_asm_check_interrupts
     ldr     r0, [r5]
     b       .Lpublish_done
