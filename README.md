@@ -1,6 +1,7 @@
 # frank-amiga
 
-Amiga 500 emulator for the FRANK Core 2 Proto board (two RP2350s).
+Amiga 500 and Amiga 1200 emulator for the FRANK Core 2 Proto board (two
+RP2350s).
 
 - **Slave** (RP2350A): 68000, Agnus (DMA slots, copper, blitter), CIAs, Paula timing.
 - **Master** (RP2350B): Denise rendering, HDMI (HSTX), I2S audio, microSD, USB keyboard/mouse.
@@ -36,6 +37,7 @@ card's test set on the board and reports fps, last PC and hang/reset flags
                             video=pal                      pal | ntsc (60 Hz, 263 lines)
                             chip=512                       chip RAM KB: 512 | 1024 | 2048
                             slow=512                       slow RAM KB at $C00000: 0 | 512 | 1024
+                            machine=a1200                  a500 (default) | a1200
 /amiga/kick/                Kickstart images (your own licensed copies, or AROS)
 /amiga/adf/                 disk images: .adf, .scp flux images and .ipf (SPS/CAPS)
                             images (copy protections such as Rob Northen Copylock
@@ -77,6 +79,16 @@ into the ADF file on the card about a second later.
   Paula on the I2S DAC, microSD, USB HID.
 - Machine: an A500 by default (512 KB chip + 512 KB slow RAM, smaller chip
   sizes mirroring as Agnus does), up to 2 MB chip / 1 MB slow.
+- A1200 (`machine=a1200`, console `machine a1200`): AGA chipset, 68EC020 at
+  14 MHz, 2 MB chip RAM and 2 MB Fast RAM (autoconfig, as a trapdoor card).
+  AGA: 256 colours of 24 bits (BPLCON3 BANK/LOCT), 8 bitplanes, FMODE 32/64-bit
+  bitplane and sprite fetch, HAM8, BPLAM, BRDRBLNK, wide sprites with
+  ESPRM/OSPRM colour banks; SUPERHIRES shows every other pixel. Not yet: AGA
+  dual playfield (PF2OF), sprites over HAM rows, SPRES and the 35 ns sprite
+  positions, DIWHIGH/BEAMCON0 display modes. It needs an A1200 Kickstart
+  (3.0/3.1, 512 KB) or AROS (`kick=aros-rom.bin`, `ext=aros-ext.bin`); AROS
+  lists its ROM as memory, which some trackloaders take for Fast RAM, so the
+  A1200 always has Fast RAM.
 - Chipset: OCS with dual playfield, interlace (woven), collisions, audio
   attach, overscan-aware vertical window, two floppy drives with writes.
 - Blits are computed at once but end (BBUSY, interrupt) after their real

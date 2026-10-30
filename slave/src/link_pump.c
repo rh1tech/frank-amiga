@@ -28,7 +28,9 @@
 #include "../omega/Floppy.h"
 #include "../omega/m68k.h"
 #include "../omega/DMA.h"
+#include "../omega/Chipset.h"
 #include "parallel.h"
+#include "../omega/Machine.h"
 
 #ifdef FRANK_PARALLEL
 static bool par_in_cpu;                  /* inside m68k_execute() */
@@ -98,6 +100,16 @@ static uint32_t msg_words(uint32_t h) {
     case MSG_AUDIO:    return 1 + (h >> 23);
     case MSG_DPF:      return 1;
     case MSG_CLIP:     return 2;
+    case MSG_AGA:      return 1 + MSG_AGA_WORDS(h) * (((h >> MSG_RUN_SHIFT) & (MSG_RUN_MAX - 1)) + 1);
+    case MSG_X: {
+        const uint32_t n = (h >> 13) & 0x3ffu;
+        switch ((h >> 23) & 15u) {
+        case X_PALETTE: return 1 + n;
+        case X_COLOUR:  return 1 + 2 * n;
+        case X_MODE:    return 2;
+        default:        return 0;
+        }
+    }
     default:           return 0;
     }
 }
@@ -257,7 +269,7 @@ static void __not_in_flash_func(par_wait_step)(void) {
 void __not_in_flash_func(parSync)(void) {
     if (!par_running || !par_on_cpu_core())
         return;
-    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> PAR_CPU_SHIFT);
+    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> omegaCpuShift);
     __dmb();
     if ((int32_t)(t - par_cpu_slot) > 0)
         par_cpu_slot = t;
@@ -336,7 +348,7 @@ int __not_in_flash_func(parBeamRead)(uint32_t *vposr, uint32_t *vhposr) {
     __dmb();
     if (par_beam_seq != s || !info)
         return 0;
-    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> PAR_CPU_SHIFT);
+    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> omegaCpuShift);
     const int32_t d = (int32_t)(t - 1u - slot);
     int v = (int)(pos >> 16), h = (int)(pos & 0xFFFFu);
     const int last = (int)(info >> 16), vend = (int)(info & 0xFFFFu);
@@ -362,6 +374,46 @@ int __not_in_flash_func(parBeamRead)(uint32_t *vposr, uint32_t *vhposr) {
     return 1;
 }
 
+/* CPU colour writes on their way to the chipset's core (DMA.h
+ * DMA_COLOUR_DEFER): slot, then register << 16 | value. Core 0 applies each
+ * when its slots reach it (par_colour_apply(), main.c). Free running
+ * positions; the CPU's core writes the head, core 0 the tail. */
+#define PAR_COLOUR_QUEUE 128u
+static uint32_t par_colour_slot[PAR_COLOUR_QUEUE], par_colour_rv[PAR_COLOUR_QUEUE];
+static volatile uint32_t par_colour_head, par_colour_tail;
+
+int __not_in_flash_func(parColourDefer)(unsigned reg, uint16_t value) {
+    if (!par_running || !par_on_cpu_core())
+        return 0;
+    const uint32_t head = par_colour_head;
+    if (head - par_colour_tail >= PAR_COLOUR_QUEUE)
+        return 0;
+    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> omegaCpuShift);
+    par_colour_slot[head % PAR_COLOUR_QUEUE] = t;
+    par_colour_rv[head % PAR_COLOUR_QUEUE] = (uint32_t)reg << 16 | value;
+    __dmb();
+    par_colour_head = head + 1u;
+    return 1;
+}
+
+/* Core 0, before running slot `slot`: the slots it may run before the next
+ * queued colour write (`n` at most), the writes due at `slot` applied. */
+uint32_t __not_in_flash_func(par_colour_apply)(uint32_t slot, uint32_t n) {
+    uint32_t tail = par_colour_tail;
+    while (tail != par_colour_head) {
+        __dmb();
+        const uint32_t s = par_colour_slot[tail % PAR_COLOUR_QUEUE];
+        const int32_t d = (int32_t)(s - slot);
+        if (d > 0)
+            return (uint32_t)d < n ? (uint32_t)d : n;
+        const uint32_t rv = par_colour_rv[tail % PAR_COLOUR_QUEUE];
+        putChipReg16[rv >> 16]((uint16_t)rv);
+        __dmb();
+        par_colour_tail = ++tail;
+    }
+    return n;
+}
+
 void __not_in_flash_func(parWrote)(void) {
     if (!par_running || !par_on_cpu_core())
         return;
@@ -382,11 +434,17 @@ int __not_in_flash_func(parSkipSync)(int write, unsigned reg) {
         const unsigned hi = reg >> 8;
         if (!par_blit_free || !par_blit_reg(reg & 0xFFu) || (hi && !par_blit_reg(hi)))
             return 0;
+    } else if (reg == 0x0Eu || reg == 0x0Fu) {
+        /* frank-amiga: INTENAR/INTREQR. The chipset is never past the CPU,
+         * so the value is at most PAR_LEAD_SLOTS old: a loop polling for a
+         * request sees it a little later, and nothing else could have seen
+         * the difference. Trackloaders poll INTREQR for DSKBLK (Roots'
+         * loader: ~11,000 handoffs between the cores a frame). */
     } else if (reg != 1u || !par_blit_wait) {
         return 0;
     }
-    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> PAR_CPU_SHIFT);
-    if (!write && (int32_t)(par_blit_until - t) <= 1)
+    const uint32_t t = par_cpu_base + ((par_cpu_odd + (uint32_t)m68k_cycles_run()) >> omegaCpuShift);
+    if (!write && reg == 1u && (int32_t)(par_blit_until - t) <= 1)
         return 0;
     /* The CPU is at t: the chipset may run up to it meanwhile. */
     __dmb();
@@ -409,7 +467,7 @@ static bool __not_in_flash_func(par_cpu_step)(void) {
         (int32_t)(par_dma_slot + PAR_LEAD_SLOTS - par_cpu_base);
     if (room <= 0)
         return false;
-    int budget = room << PAR_CPU_SHIFT;
+    int budget = room << omegaCpuShift;
     if (budget > PAR_CPU_CHUNK)
         budget = PAR_CPU_CHUNK;
     par_in_cpu = true;
@@ -418,8 +476,8 @@ static bool __not_in_flash_func(par_cpu_step)(void) {
 #endif
     {
         const uint32_t c = par_cpu_odd + (uint32_t)m68k_execute(budget);
-        par_cpu_base += c >> PAR_CPU_SHIFT;
-        par_cpu_odd = c & ((1u << PAR_CPU_SHIFT) - 1u);
+        par_cpu_base += c >> omegaCpuShift;
+        par_cpu_odd = c & ((1u << omegaCpuShift) - 1u);
     }
 #ifdef FRANK_PROF
     prof_c1_cpu += PROF_CYC - c0;

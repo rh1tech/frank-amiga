@@ -9,6 +9,8 @@
 #define OMEGA_VIDEO_STANDARD OMEGA_VIDEO_NTSC
 #endif
 
+#include "Machine.h"
+
 #if OMEGA_VIDEO_RUNTIME
 // frank-amiga: the standard chosen at boot (the board's ini, video=pal|ntsc)
 // instead of at compile time: the same constants as below, from one variable
@@ -18,7 +20,7 @@ extern int omegaVideoNtsc;
 #define OMEGA_VIDEO_IS_NTSC           (omegaVideoNtsc != 0)
 #define OMEGA_VIDEO_NAME              (omegaVideoNtsc ? "NTSC" : "PAL")
 #define OMEGA_VIDEO_FRAME_LINES       (omegaVideoNtsc ? 263 : 313)
-#define OMEGA_VIDEO_VPOSR_ID          (omegaVideoNtsc ? 0x1000 : 0x0000)
+#define OMEGA_VIDEO_VPOSR_ID          OMEGA_AGNUS_ID(omegaVideoNtsc)
 #define OMEGA_VIDEO_RATE_NUMERATOR    (omegaVideoNtsc ? 60000 : 50)
 #define OMEGA_VIDEO_RATE_DENOMINATOR  (omegaVideoNtsc ? 1001 : 1)
 #define OMEGA_VIDEO_NATIVE_HEIGHT     512
@@ -29,7 +31,7 @@ extern int omegaVideoNtsc;
 #define OMEGA_VIDEO_IS_NTSC           0
 #define OMEGA_VIDEO_NAME              "PAL"
 #define OMEGA_VIDEO_FRAME_LINES       313
-#define OMEGA_VIDEO_VPOSR_ID          0x0000
+#define OMEGA_VIDEO_VPOSR_ID          OMEGA_AGNUS_ID(0)
 #define OMEGA_VIDEO_RATE_NUMERATOR    50
 #define OMEGA_VIDEO_RATE_DENOMINATOR  1
 #define OMEGA_VIDEO_NATIVE_HEIGHT     512
@@ -42,7 +44,7 @@ extern int omegaVideoNtsc;
 #define OMEGA_VIDEO_IS_NTSC           1
 #define OMEGA_VIDEO_NAME              "NTSC"
 #define OMEGA_VIDEO_FRAME_LINES       263
-#define OMEGA_VIDEO_VPOSR_ID          0x1000
+#define OMEGA_VIDEO_VPOSR_ID          OMEGA_AGNUS_ID(1)
 #define OMEGA_VIDEO_RATE_NUMERATOR    60000
 #define OMEGA_VIDEO_RATE_DENOMINATOR  1001
 #define OMEGA_VIDEO_NATIVE_HEIGHT     400

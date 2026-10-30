@@ -21,7 +21,7 @@
 #include "CIA.h"
 #include "Audio.h"
 #include "Host.h"
-#if defined(PICO_BUILD) && OMEGA_ENABLE_HDMI
+#if (defined(PICO_BUILD) && OMEGA_ENABLE_HDMI) || defined(FRANK_NATIVE_BOARD)
 #include "HostRing.h"
 #else
 #define hostDirectHiresFast hostDirectHires
@@ -37,6 +37,7 @@
 #include "Floppy.h"
 #include "Collision.h"
 #include "VideoStandard.h"
+#include "Machine.h"
 #include "DisplayLayout.h"
 
 
@@ -634,7 +635,12 @@ static void resetBitplaneLine(void) {
 // DDFSTRT $64: the group's plane 2/4 slots fell before it, so those planes
 // fetched a word fewer a line than 1/3/5 and the face showed in stripes.
 // (HIRES keeps DDFSTRT as written: its layouts key on $3C.)
+// frank-amiga AGA: a line Alice fetches her own way (FMODE wider than 16
+// bits, more planes than OCS can fetch, or SUPERHIRES), see agaLineSetup().
+static int lineAga, agaStart;
 static inline int fetchStart(void) {
+    if (lineAga)
+        return agaStart;
     return (chipset.bplcon0 & 0x8000) ? chipset.ddfstrt : (chipset.ddfstrt & ~7);
 }
 
@@ -767,7 +773,7 @@ static void __attribute__((noinline)) hiresPeekedWord(int row, int x,
 }
 
 static void hiresDisplayPrefetch(void) {
-    if (!bitplaneLine.fetchWindowComplete ||
+    if (!bitplaneLine.fetchWindowComplete || lineAga ||
         (chipset.bplcon0 & 0x8000) == 0 ||
         omegaDdfIsFullWidth(chipset.ddfstrt) ||
         (chipset.dmaconr & 0x300) != 0x300 ||
@@ -868,6 +874,200 @@ static void slotTableUpdate(int hires) {
     }
     slotTable = earlyTable;
 }
+// ── frank-amiga AGA: Alice's bitplane fetch ─────────────────────────────
+// FMODE makes a plane fetch read 1, 2 or 4 words (16, 32, 64 bits) and
+// stretches the fetch unit to match: LORES 8/16/32 slots, HIRES 4/8/16,
+// SUPERHIRES 2/4/8. The planes are fetched in the unit's first slots in
+// the order 8 4 6 2 7 3 5 1 (4 2 3 1, 2 1 where fewer fit, as WinUAE's
+// cycle diagrams); the other slots are free for the Copper (even) and the
+// blitter (odd). A line uses this path on an AGA machine when FMODE is
+// wider than 16 bits, it has more planes than OCS fetches at its
+// resolution, or it is SUPERHIRES; otherwise the OCS tables fetch and the
+// blocks go out the AGA way (aga_block()).
+static void agaFetchSlot(void);
+static inline void freeCycle(void);
+int bitplaneActive(void);
+static void diwLineWindow(int row, int hires);
+static int spriteLineRow;
+static void (*agaTable[SLOT_LAST + 1])();
+static uint8_t agaSlotPlane[SLOT_LAST + 1];
+static uint32_t agaTableKey = ~0u;
+static int agaWords;            // words a plane fetch reads
+static int agaRes;              // 0 LORES, 1 HIRES, 2 SUPERHIRES
+static uint16_t agaData[8][4] __attribute__((aligned(8)));  // the unit's words, per plane
+static uint32_t agaModeSent = ~0u;
+
+static inline int agaPlanes(void) {
+    return __builtin_popcount((unsigned)internal.bitplaneMask);
+}
+
+// The Lisa mode of the blocks (HostRing.h X_MODE).
+static inline uint32_t agaModeWord(void) {
+    const uint32_t planes = (uint32_t)agaPlanes();
+    const uint32_t res = (chipset.bplcon0 & 0x40) ? 2u : (chipset.bplcon0 & 0x8000) ? 1u : 0u;
+    const uint32_t ham = (chipset.bplcon0 & 0x800) ? X_MODE_HAM : 0u;
+    const uint32_t ehb = planes == 6 && !ham && !(chipset.bplcon0 & 0x400) &&
+                         !(chipset.bplcon2 & 0x200) ? X_MODE_EHB : 0u;
+    return planes | res << 4 | ham | ehb | (uint32_t)(internal.bplcon4 >> 8) << 8 |
+           (uint32_t)((chipset.bplcon3 >> 10) & 7u) << 16;
+}
+
+// One 16-pixel block of up to 8 planes to the host, at the current mode.
+static void aga_block(int row, int x, const uint16_t *p) {
+    const uint32_t mode = agaModeWord();
+    if (mode != agaModeSent) {
+        agaModeSent = mode;
+        hostDirectAgaMode(mode);
+    }
+    hostDirectAga(row, x, p);
+}
+
+// BPLCON1 PF1 delay in raster columns: AGA's 6-bit lores delay (PF1H2-7)
+// and its HIRES step (PF1H1); the SUPERHIRES step (PF1H0) has no column.
+static inline int agaScrollColumns(void) {
+    const unsigned b = chipset.bplcon1;
+    return 2 * (int)((b & 0xfu) | ((b >> 6) & 0x30u)) + (int)((b >> 9) & 1u);
+}
+
+static const uint8_t agaUnitSlots[3][3] = {   // [fetch mode][resolution]
+    { 8, 4, 2 }, { 16, 8, 4 }, { 32, 16, 8 },
+};
+static const uint8_t agaMaxPlanes[3][3] = {
+    { 8, 4, 2 }, { 8, 8, 4 }, { 8, 8, 8 },
+};
+static const uint8_t agaSeq8[8] = { 8, 4, 6, 2, 7, 3, 5, 1 };
+static const uint8_t agaSeq4[4] = { 4, 2, 3, 1 };
+static const uint8_t agaSeq2[2] = { 2, 1 };
+
+static inline int agaFetchMode(void) {
+    const int f = internal.fmode & 3;
+    return f == 3 ? 2 : f ? 1 : 0;
+}
+
+// Whether this line takes the AGA path (see above).
+static int agaLineWanted(void) {
+    if (!omegaAga)
+        return 0;
+    const int res = (chipset.bplcon0 & 0x40) ? 2 : (chipset.bplcon0 & 0x8000) ? 1 : 0;
+    return agaFetchMode() != 0 || res == 2 || agaPlanes() > (res ? 4 : 6);
+}
+
+// The slot table of a fetch layout (rare: when the layout changes).
+static FRANK_COLD void agaTableBuild(int last, int unit, int maxp,
+                                     const uint8_t *seq, int planes) {
+    void (**base)() = DMALores;
+    for (int h = 0; h <= SLOT_LAST; ++h) {
+        agaTable[h] = base[h];
+        agaSlotPlane[h] = 0;
+    }
+    for (int h = agaStart < 0 ? 0 : agaStart; h <= last; ++h) {
+        const int c = (h - agaStart) % unit;
+        const int plane = c < maxp && seq[c] <= planes ? seq[c] : 0;
+        agaSlotPlane[h] = (uint8_t)plane;
+        agaTable[h] = plane ? agaFetchSlot : (h & 1) ? oddCycle : evenCycle;
+    }
+}
+
+// The line's fetch window and slot table (dmaUpdateLineState()).
+static void __attribute__((noinline)) agaLineSetup(void) {
+    const int fm = agaFetchMode();
+    agaRes = (chipset.bplcon0 & 0x40) ? 2 : (chipset.bplcon0 & 0x8000) ? 1 : 0;
+    const int unit = agaUnitSlots[fm][agaRes];
+    const int maxp = agaMaxPlanes[fm][agaRes];
+    const uint8_t *seq = maxp == 8 ? agaSeq8 : maxp == 4 ? agaSeq4 : agaSeq2;
+    agaWords = fm == 2 ? 4 : fm ? 2 : 1;
+    // The start keeps OCS' granularity (8 LORES, 4 HIRES, 2 SUPERHIRES slots);
+    // the fetch runs in blocks of at least 8 slots through the one DDFSTOP
+    // falls in and one more (OCS LORES 0x38-0xD0: 20 words; FMODE 3 LORES
+    // 0x38-0xA0: five 64-pixel units).
+    agaStart = chipset.ddfstrt & ~(agaRes == 0 ? 7 : agaRes == 1 ? 3 : 1);
+    const int block = unit > 8 ? unit : 8;
+    int span = (int)chipset.ddfstop - agaStart;
+    if (span < 0)
+        span = 0;
+    int last = agaStart + block * ((span + block - 1) / block + 1) - 1;
+    if (last > 0xDF)
+        last = 0xDF;
+    bitplaneLine.lastCycle = last;
+    const int planes = agaPlanes();
+    const uint32_t key = (uint32_t)agaStart | (uint32_t)last << 8 |
+                         (uint32_t)fm << 16 | (uint32_t)agaRes << 18 |
+                         (uint32_t)planes << 20;
+    if (key != agaTableKey) {
+        agaTableKey = key;
+        agaTableBuild(last, unit, maxp, seq, planes);
+    }
+    slotTable = agaTable;
+}
+
+// The unit's words are in (plane 1 is fetched last): they go out as
+// agaWords blocks of 16 pixels.
+static void __attribute__((noinline)) agaUnitDone(void) {
+    if (bitplaneLine.loresWords == 0) {
+        host.rasterRow = internal.vPos - OMEGA_DIRECT_FIRST_LINE;
+        // Plane 1 comes at the unit's slot 7 (3 or 1 where fewer planes
+        // fit), as OCS LORES: its first pixel is where OCS shows a word
+        // fetched in the same slot.
+        const int maxp = agaMaxPlanes[agaFetchMode()][agaRes];
+        const int p1 = maxp == 8 ? 7 : maxp == 4 ? 3 : 1;
+        host.rasterX = (agaStart + p1 - 7 - lineRasterDdf) * 4 + agaScrollColumns();
+    }
+    const int row = host.rasterRow;
+    const int width = 32 >> agaRes;
+    const unsigned mask = (unsigned)internal.bitplaneMask;
+    for (int w = 0; w < agaWords; ++w) {
+        const int first = bitplaneLine.loresWords++ == 0;
+        if (row < 0 || row >= HOST_RASTER_H || host.rasterX >= HOST_RASTER_W) {
+            host.rasterX += width;
+            continue;
+        }
+        spriteLineRow = row;
+        if (first)
+            diwLineWindow(row, 0);
+        uint16_t p[8];
+        for (int n = 0; n < 8; ++n)
+            p[n] = (mask >> n) & 1u ? agaData[n][w] : 0;
+        if (host.rasterX > -width)
+            aga_block(row, host.rasterX, p);
+        host.rasterX += width;
+    }
+}
+
+static inline void agaFetch(int plane);
+
+static void agaFetchSlot(void) {
+    const int plane = agaSlotPlane[internal.hPos];
+    if (!plane || !bitplaneActive() ||
+        !((internal.bitplaneMask >> (plane - 1)) & 1)) {
+        freeCycle();
+        return;
+    }
+    agaFetch(plane);
+}
+
+// agaFetchSlot() for an enabled plane inside the window (dma_run()'s fetch
+// runs call it inline, as FETCH_PLANE()).
+static inline __attribute__((always_inline)) void agaFetch(int plane) {
+    bitplaneLine.fetchedMask |= (uint8_t)(1u << (plane - 1));
+    uint32_t *pt = &chipset.bpl1pt + (plane - 1);
+    // A wide fetch reads an aligned group of words (one bank: 64 KB banks
+    // hold whole groups), 32 bits at a time.
+    const uint32_t a = *pt & ~(uint32_t)(agaWords - 1);
+    uint16_t *d = agaData[plane - 1];
+    if (agaWords == 1) {
+        d[0] = CHIPW(a);
+    } else {
+        const uint32_t *src = (const uint32_t *)chip_ptr(a << 1);
+        uint32_t *dst = (uint32_t *)d;
+        dst[0] = src[0];
+        if (agaWords == 4)
+            dst[1] = src[1];
+    }
+    *pt = a + (uint32_t)agaWords;
+    if (plane == 1)
+        agaUnitDone();
+}
+
 // Last slot of the current line: PAL lines are 227 colour clocks (hPos
 // 0..0xE2); NTSC lines alternate 228 and 227. A 228-slot PAL line made the
 // CIA E clock count 71,364 ticks per 5 frames instead of 71,051, which the
@@ -887,6 +1087,7 @@ static uint8_t slotRunEnd[SLOT_LAST + 1];
 static uint8_t slotPlane[SLOT_LAST + 1];
 #define SLOT_COPPER 7
 #define SLOT_BLITTER 8
+#define SLOT_AGA 9      // frank-amiga: an AGA plane fetch (agaSlotPlane[])
 // frank-amiga: while the Copper executes (so every even slot may be its)
 // and the blitter is idle, an odd slot that is not active only offers
 // itself to the blitter and does nothing. slotCopperNext[h] is the first
@@ -914,6 +1115,10 @@ static int slotIsActive(void (*f)(), int h) {
     if (f == loresPlane1 || f == hiresPlane1)
         return lineBitplaneWindow && h >= fetchStart() &&
                h <= bitplaneLine.lastCycle;
+    if (f == agaFetchSlot)
+        return lineBitplaneWindow && h >= fetchStart() &&
+               h <= bitplaneLine.lastCycle && agaSlotPlane[h] &&
+               (internal.bitplaneMask >> (agaSlotPlane[h] - 1)) & 1;
     // A disabled plane's slot only clears its data latch (done once per line
     // in dmaUpdateLineState()) and offers the slot to the blitter.
     int plane = f == plane2 ? 2 : f == plane3 ? 3 : f == plane4 ? 4 :
@@ -933,6 +1138,7 @@ static int slotInFetchRun(void (*f)(), int h) {
         return 0;
     return f == hiresPlane1 || f == loresPlane1 || f == plane2 ||
            f == plane3 || f == plane4 || f == plane5 || f == plane6 ||
+           f == agaFetchSlot ||
            f == evenCycle || f == oddCycle || f == dramCycle;
 }
 
@@ -944,7 +1150,10 @@ static void slotNextUpdate(void) {
                          (uint32_t)sprites << 2 |
                          (uint32_t)(chipset.ddfstrt & 0xff) << 7 |
                          (uint32_t)(bitplaneLine.lastCycle & 0x1ff) << 15 |
-                         (uint32_t)(internal.bitplaneMask & 0x3f) << 24;
+                         (uint32_t)(internal.bitplaneMask & 0x3f) << 24 |
+                         (uint32_t)lineAga << 3 | (uint32_t)(internal.fmode & 3) << 4 |
+                         (uint32_t)((chipset.bplcon0 >> 6) & 1) << 6 |
+                         (uint32_t)((internal.bitplaneMask >> 6) & 3) << 30;
     if (key == slotNextKey)
         return;
     slotNextKey = key;
@@ -971,6 +1180,9 @@ static void slotNextUpdate(void) {
                     f == plane5 ? 5 : f == plane6 ? 6 : 0;
             if (plane > 1 && !((internal.bitplaneMask >> (plane - 1)) & 1))
                 plane = 0;  // disabled: its slot is inactive anyway
+            if (f == agaFetchSlot && agaSlotPlane[h] &&
+                (internal.bitplaneMask >> (agaSlotPlane[h] - 1)) & 1)
+                plane = SLOT_AGA;
         }
         // frank-amiga: 7/8 for a slot that only offers itself to the
         // Copper / the blitter (dmaCopperRun()).
@@ -1009,8 +1221,18 @@ static void dmaUpdateLineState(void) {
     lineHiresDisplayTop = (chipset.diwstrt >> 8) +
                           omegaDdfUpperOverscan(chipset.ddfstop);
     lineRowRotation = omegaDdfRowRotation(chipset.ddfstrt, chipset.ddfstop);
+    lineAga = lineBitplaneWindow && agaLineWanted();
 
-    if(chipset.bplcon0 & 0x8000){
+    if (lineAga) {
+        // frank-amiga AGA: raster columns are placed against LORES 0x38
+        // whatever the resolution (agaUnitDone()); no rotated rows.
+        lineRowRotation = 0;
+        lineRasterDdf = omegaDdfIsFullWidth(chipset.ddfstrt)
+                      ? 0x38 : 0x38 - HOST_FETCH_LEAD / 4;
+        agaLineSetup();
+        hostLineLayout(2 * lineRasterDdf + OMEGA_SPRITE_LORES_OFFSET,
+                       (chipset.bplcon0 & 0x800) != 0);
+    } else if(chipset.bplcon0 & 0x8000){
         // The 0x3c full-width window consumes one more word than the narrower
         // 0x40 fetch window. The latter's right-edge word is supplied by
         // hiresDisplayPrefetch() without changing its stride.
@@ -1043,7 +1265,7 @@ static void dmaUpdateLineState(void) {
             last = 0xDF;   // the last fetch group of the tables
         bitplaneLine.lastCycle = last;
     }
-    {
+    if (!lineAga) {
         const int hires = (chipset.bplcon0 & 0x8000) != 0;
         slotTableUpdate(hires);
         // Full-width LORES rows are placed by beam position (raster
@@ -1382,6 +1604,7 @@ static int dmaCopperRun(int *slots, int *beamV, int *beamH) {
         case 4: FETCH_PLANE(4); break;
         case 5: FETCH_PLANE(5); break;
         case 6: FETCH_PLANE(6); break;
+        case SLOT_AGA: agaFetch(agaSlotPlane[x]); break;
         case SLOT_COPPER: {
             const int cycle = internal.copperCycle;
             if (x == refused || (chipset.dmaconr & 0x280) != 0x280) {
@@ -1492,6 +1715,10 @@ void dma_run(int slots){
                         case 4: FETCH_PLANE(4); break;
                         case 5: FETCH_PLANE(5); break;
                         case 6: FETCH_PLANE(6); break;
+                        case SLOT_AGA:
+                            internal.hPos = x;
+                            agaFetch(agaSlotPlane[x]);
+                            break;
                         default:
                             internal.hPos = x;
                             table[x]();
@@ -1723,9 +1950,6 @@ void dma_execute(){
 // the chipset at its own time, and the rest of the slice runs afterwards.
 // Batching the slots this way saves the per-call cost of alternating
 // dma_run() and m68k_execute() every 8 slots.
-#ifndef OMEGA_CPU_CYCLES_PER_SLOT
-#define OMEGA_CPU_CYCLES_PER_SLOT 2
-#endif
 int dmaInCpu, dmaInCatchUp;
 static int dmaSliceSlots, dmaCaught;
 
@@ -2118,6 +2342,22 @@ enum { SPRITE_FETCH_NONE, SPRITE_FETCH_CONTROL, SPRITE_FETCH_DATA };
 static uint8_t spriteState[8];
 static uint8_t spriteLineFetch[8];
 
+// frank-amiga AGA: words a sprite fetch reads (FMODE bits 2-3: 16, 32, 64
+// pixels wide).
+static inline unsigned agaSpriteWords(void) {
+    const unsigned f = (internal.fmode >> 2) & 3u;
+    return f == 3u ? 4u : f ? 2u : 1u;
+}
+
+// Word k of a sprite's DATA (b = 0) or DATB (b = 1): the register, then
+// the wide sprite's other words (host order, as CHIPW() reads them).
+static inline uint16_t spriteWord(unsigned n, unsigned b, unsigned k) {
+    if (!k)
+        return (&chipset.spr0data)[4u * n + b];
+    const uint16_t w = internal.sprWide[n][b][k - 1u];
+    return (uint16_t)((w << 8) | (w >> 8));
+}
+
 static inline uint16_t *spriteRegisters(unsigned n) {
     return &chipset.spr0pos + 4u * n;  // POS, CTL, DATA, DATB
 }
@@ -2173,9 +2413,16 @@ void spriteCycle(void){
         return;
     }
     uint32_t *pt = &chipset.spr0pt + n;
-    uint16_t word = CHIPW(*pt);
+    // frank-amiga AGA: FMODE SPR32/SPAGEM fetch 2 or 4 words a slot: control
+    // words are each followed by padding, data words feed a wide sprite.
+    const unsigned width = agaSpriteWords();
+    const uint32_t a = *pt & ~(uint32_t)(width - 1u);
+    uint16_t word = CHIPW(a);
     word = (uint16_t)((word << 8) | (word >> 8));   // chip RAM is byte-swapped
-    *pt += 1;
+    *pt = a + width;
+    if (width > 1u && fetch == SPRITE_FETCH_DATA)
+        for (unsigned k = 1; k < width; ++k)
+            internal.sprWide[n][second][k - 1u] = CHIPW(a + k);
     const unsigned reg = fetch == SPRITE_FETCH_CONTROL ? SPR0POS : SPR0DATA;
     putChipReg16[reg + 4u * n + second](word);
     if (fetch == SPRITE_FETCH_CONTROL && second)
@@ -2270,8 +2517,16 @@ static void spriteRenderLine(void) {
                 continue;
             if (attached && is_odd && even_on && hs_odd == hs_even)
                 continue;               // drawn with the even half
-            const uint16_t *rn = is_odd ? ro : re;
-            const int hstart = is_odd ? hs_odd : hs_even;
+            const unsigned sn = is_odd ? odd : even;
+            // frank-amiga AGA: a wide sprite (FMODE) is `width` 16-pixel
+            // pieces; its colours come from BPLCON4's banks (ESPRM for even
+            // sprites, OSPRM for odd ones and attached pairs; 1, as OCS,
+            // after reset).
+            const unsigned width = agaSpriteWords();
+            const unsigned esprm = omegaAga ? (internal.bplcon4 >> 4) & 15u : 1u;
+            const unsigned osprm = omegaAga ? internal.bplcon4 & 15u : 1u;
+            for (unsigned piece = 0; piece < width; ++piece) {
+            const int hstart = (is_odd ? hs_odd : hs_even) + 16 * (int)piece;
             const int x = 2 * (hstart - first) + shift;
             // Clip to the display window: bit 15 is at hstart.
             uint32_t mask = 0xffffu;
@@ -2284,18 +2539,23 @@ static void spriteRenderLine(void) {
             if (!mask)
                 continue;
             uint16_t a = 0, b = 0, c = 0, d = 0;
-            int base = 16 + 4 * pair, att = 0;
+            int base = (int)((is_odd ? osprm : esprm) << 4) + 4 * pair, att = 0;
             if (!attached) {
-                a = rn[2] & mask; b = rn[3] & mask;
+                a = spriteWord(sn, 0, piece) & mask;
+                b = spriteWord(sn, 1, piece) & mask;
             } else {
-                base = 16; att = 1;
+                base = (int)(osprm << 4); att = 1;
                 if (!is_odd) {
-                    a = re[2] & mask; b = re[3] & mask;
+                    a = spriteWord(even, 0, piece) & mask;
+                    b = spriteWord(even, 1, piece) & mask;
                     if (odd_on && hs_odd == hs_even) {
-                        c = ro[2] & mask; d = ro[3] & mask;
+                        c = spriteWord(odd, 0, piece) & mask;
+                        d = spriteWord(odd, 1, piece) & mask;
                     }
                 } else {
-                    c = ro[2] & mask; d = ro[3] & mask;  // bits 2-3 only
+                    // bits 2-3 only
+                    c = spriteWord(odd, 0, piece) & mask;
+                    d = spriteWord(odd, 1, piece) & mask;
                 }
             }
             if (!(a | b | c | d))
@@ -2305,6 +2565,7 @@ static void spriteRenderLine(void) {
             else {
                 paletteArgbSync();
                 spriteDrawArgb(row, x, base, att, behind, a, b, c, d);
+            }
             }
         }
     }
@@ -2452,6 +2713,11 @@ static inline void loresPlane1Fetch(void){
     if (hostDirectActive) {
         if (bitplaneLine.loresWords == 1)
             diwLineWindow(host.rasterRow, 0);
+        if (omegaAga) {
+            const uint16_t p[8] = { chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat,
+                                    chipset.bpl4dat, chipset.bpl5dat, chipset.bpl6dat, 0, 0 };
+            aga_block(host.rasterRow, host.rasterX, p);
+        } else
         hostDirectLoresFast(host.rasterRow, host.rasterX, chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat, chipset.bpl4dat, chipset.bpl5dat, chipset.bpl6dat, chipset.bplcon0 & 0x800);
     } else {
         uint32_t *pixels = hostRasterPixels(host.rasterRow, host.rasterX);
@@ -2613,6 +2879,11 @@ static inline void hiresPlane1Fetch(void){
     if (hostDirectActive) {
         if (bitplaneLine.hiresWords == 1)
             diwLineWindow(raster_row, 1);
+        if (omegaAga) {
+            const uint16_t p[8] = { chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat,
+                                    chipset.bpl4dat, 0, 0, 0, 0 };
+            aga_block(raster_row, host.rasterX, p);
+        } else
         hostDirectHiresFast(raster_row, host.rasterX, chipset.bpl1dat, chipset.bpl2dat, chipset.bpl3dat, chipset.bpl4dat);
     } else {
         uint32_t *line = hostRasterPixels(raster_row, host.rasterX);

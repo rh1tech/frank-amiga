@@ -56,7 +56,7 @@ extern Host_t host;
 // contiguous. On the RP2350 HDMI build the host either records the written
 // [min, max) columns per raster row, so the raster never needs clearing, or
 // converts the pixels straight to RGB332 into the SRAM scanout frame.
-#ifdef PICO_BUILD
+#if defined(PICO_BUILD) || defined(FRANK_NATIVE_BOARD)
 uint32_t *hostRasterPixels(int row, int x);
 void hostRasterWritten(int row, int x, int width);
 #else
@@ -71,7 +71,7 @@ static inline void hostRasterWritten(int row, int x, int width) {
 // Direct indexed rendering (RP2350 HDMI): while hostDirectActive, the DMA
 // hands every bitplane block (HAM included) to these functions instead of
 // hostRasterPixels()/hostRasterWritten().
-#if defined(PICO_BUILD) && OMEGA_ENABLE_HDMI
+#if (defined(PICO_BUILD) && OMEGA_ENABLE_HDMI) || defined(FRANK_NATIVE_BOARD)
 extern int hostDirectActive;
 // One sprite (or attached pair) on raster row `row` from raster column x
 // (lores pixels, each 2 columns wide): colour base register, attached,
@@ -87,10 +87,11 @@ void hostDirectHires(int row, int x, uint16_t p1, uint16_t p2,
                      uint16_t p3, uint16_t p4);
 void hostDirectLores(int row, int x, uint16_t p1, uint16_t p2, uint16_t p3,
                      uint16_t p4, uint16_t p5, uint16_t p6, int ham);
-// Colour register `reg` was set from `old` to `value` (0x0RGB) at the
+// Colour register `reg` was set from `old` to `value` (0x0RGB; AGA:
+// register 0..255, 0xRRGGBB) at the
 // current beam position: pixels from that position on show it, even
 // within a block already drawn or in the border.
-void hostDirectColour(int reg, uint16_t old, uint16_t value);
+void hostDirectColour(int reg, uint32_t old, uint32_t value);
 // End of a line (`row`: its image row, or -1 outside the image; `drawn`:
 // it had bitplane blocks): its messages go to core 1, or MSG_ROW_SAME if
 // the row is unchanged, and a row without blocks shows COLOR00 as it is
@@ -105,12 +106,21 @@ void hostLineLayout(int first, int ham);
 // block when the window hides some of the image. Core 1 applies it where it
 // writes the row, after every plane set is placed at its own scroll.
 void hostDirectClip(int row, int x0, int x1);
+// frank-amiga AGA: a 16-pixel block of 8 planes (p[0] plane 1, bit 15
+// leftmost) at raster (row, x), drawn in the Lisa mode last given to
+// hostDirectAgaMode() (HostRing.h X_MODE word).
+void hostDirectAga(int row, int x, const uint16_t *p);
+void hostDirectAgaMode(uint32_t mode);
 #else
+static inline void hostDirectAga(int row, int x, const uint16_t *p) {
+    (void)row; (void)x; (void)p;
+}
+static inline void hostDirectAgaMode(uint32_t mode) { (void)mode; }
 static inline void hostDirectClip(int row, int x0, int x1) {
     (void)row; (void)x0; (void)x1;
 }
 static inline void hostLineLayout(int first, int ham) { (void)first; (void)ham; }
-static inline void hostDirectColour(int reg, uint16_t old, uint16_t value) {
+static inline void hostDirectColour(int reg, uint32_t old, uint32_t value) {
     (void)reg; (void)old; (void)value;
 }
 static inline void hostDirectRowEnd(int row, int drawn) {
@@ -134,6 +144,16 @@ static inline void hostDirectLores(int row, int x, uint16_t p1, uint16_t p2,
     (void)p5; (void)p6; (void)ham;
 }
 #endif
+
+// X_MODE word: planes (0..8), resolution (0 lores, 1 hires, 2 superhires),
+// HAM, extra half-brite (6 planes, KILLEHB clear), BPLCON4 BPLAM (XOR on
+// colour numbers), BPLCON3 PF2OF (dual playfield: PF2's colour offset).
+#define X_MODE_PLANES(m)  ((m) & 15u)
+#define X_MODE_RES(m)     (((m) >> 4) & 3u)
+#define X_MODE_HAM        (1u << 6)
+#define X_MODE_EHB        (1u << 7)
+#define X_MODE_BPLAM(m)   (((m) >> 8) & 255u)
+#define X_MODE_PF2OF(m)   (((m) >> 16) & 7u)
 
 // ── Pixel-conversion helpers (same signature as the SDL version) ──────────
 void hiresPlanar2Chunky(uint32_t *pixBuff,

@@ -51,9 +51,6 @@ extern volatile uint32_t host_dpf_rows;
 #ifndef OMEGA_CPU_SLICE_SLOTS
 #define OMEGA_CPU_SLICE_SLOTS 8
 #endif
-#ifndef OMEGA_CPU_CYCLES_PER_SLOT
-#define OMEGA_CPU_CYCLES_PER_SLOT 2
-#endif
 #define DMA_CPU_BATCH \
     (((200 + OMEGA_CPU_SLICE_SLOTS - 1) / OMEGA_CPU_SLICE_SLOTS) * \
      OMEGA_CPU_SLICE_SLOTS)
@@ -368,6 +365,11 @@ static void __not_in_flash_func(emulation_loop)(void) {
             const uint32_t target = par_cpu_slot;
             __dmb();
             uint32_t n = target - par_dma_slot;
+            /* frank-amiga: runs of a few slots cost more in the loop's own
+             * work (blitter and beam snapshot, colour queue) than in the
+             * slots: wait for PAR_MIN_RUN unless the CPU waits for us. */
+            if (n < PAR_MIN_RUN && !par_cpu_parked && !par_stop_req)
+                n = 0;
             if (!n) {
                 /* Waiting for the CPU: build messages meanwhile. */
                 const uint32_t c0 = DWT_CYCCNT;
@@ -381,6 +383,7 @@ static void __not_in_flash_func(emulation_loop)(void) {
             }
             if (n > 227u)
                 n = 227u;
+            n = par_colour_apply(par_dma_slot, n);
 #ifdef FRANK_PROF
             const uint32_t c0 = PROF_CYC;
             dma_run((int)n);
@@ -528,6 +531,9 @@ int main(void) {
         /* The video standard, before anything reads it. */
         omegaVideoNtsc = (bf & LINK_BOOT_NTSC) != 0;
         floppyRealSpeed = (bf & LINK_BOOT_FLOPPY_REAL) != 0;
+        /* The machine: an A1200 (AGA, 68EC020 at 14 MHz) or an A500. */
+        omegaAga = (bf & LINK_BOOT_A1200) != 0;
+        omegaCpuShift = omegaAga ? 2 : 1;
         dmaVideoStandardInit((bf & LINK_BOOT_ROWS256) ? 256 : 240);
         printf("Video: %s (%d lines)\n", OMEGA_VIDEO_NAME, OMEGA_VIDEO_FRAME_LINES);
     }
@@ -570,9 +576,7 @@ int main(void) {
     if (ext) memory_set_ext_rom(ext);
 
     hostInit();
-#ifdef FRANK_A1200_TEST
-    cpu_select_68020(1);           /* A1200 CPU timing test */
-#endif
+    cpu_select_68020(omegaAga);    /* the A1200's 68EC020 */
     cpu_init();
     ChipsetInit();
     for (int drive = 0; drive < 4; ++drive)

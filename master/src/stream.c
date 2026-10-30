@@ -61,9 +61,18 @@ static bool chunk_valid(const link_stream_hdr_t *h) {
 
 bool stream_last_full;   /* the last chunk was full: the slave has more */
 
+/* frank-amiga: after a nearly empty chunk the next request waits a little:
+ * every request costs the slave's CPU core a round trip (~8,000 a second
+ * of a few words each were a tenth of its time under an A1200's 68EC020).
+ * The slave's ring holds several milliseconds of messages. */
+#define STREAM_SMALL_WORDS (LINK_STREAM_PAYLOAD_WORDS / 8u)
+#define STREAM_IDLE_US 400u
+static uint64_t next_poll_us;
+
 bool stream_poll(void) {
     stream_last_full = false;
     if (!running) return false;
+    if (time_us_64() < next_poll_us) return false;
     stream_stats.polls++;
     if (denise_ring_space() < LINK_STREAM_PAYLOAD_WORDS) {
         stream_stats.ring_full++;
@@ -95,6 +104,7 @@ bool stream_poll(void) {
     }
     const uint32_t *payload = chunk + LINK_STREAM_HDR_WORDS;
     const uint32_t words = h->words & ~(LINK_STREAM_WORDS_DIRTY | LINK_STREAM_WORDS_TRACK);
+    next_poll_us = words < STREAM_SMALL_WORDS ? time_us_64() + STREAM_IDLE_US : 0;
     if (h->words & LINK_STREAM_WORDS_DIRTY) stream_disk_dirty = true;
     if (h->words & LINK_STREAM_WORDS_TRACK) stream_track_wanted = true;
     uint32_t start = 0;

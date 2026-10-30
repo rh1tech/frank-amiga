@@ -186,10 +186,12 @@ bool media_load_config(void) {
         else if (!strcmp(k, "video")) media_config.ntsc = !strcasecmp(v, "ntsc");
         else if (!strcmp(k, "display")) media_config.display480 = atoi(v) == 480;
         else if (!strcmp(k, "floppy")) media_config.floppy_real = !strcasecmp(v, "real");
+        else if (!strcmp(k, "machine")) media_config.a1200 = !strcasecmp(v, "a1200");
     }
     f_close(&f);
     if (media_config.df1[0]) media_config.drive1 = true;
-    printf("media: kick=%s ext=%s df0=%s df1=%s%s, %u KB chip + %u KB slow\n", media_config.kick,
+    printf("media: %s kick=%s ext=%s df0=%s df1=%s%s, %u KB chip + %u KB slow\n",
+           media_config.a1200 ? "A1200" : "A500", media_config.kick,
            media_config.ext, media_config.df0, media_config.df1,
            media_config.drive1 ? "" : " (no DF1)", media_config.chip_kb, media_config.slow_kb);
     return media_config.kick[0] != 0;
@@ -215,6 +217,7 @@ bool media_save_ini(void) {
     if (media_config.ntsc) f_printf(&f, "video=ntsc\n");
     if (media_config.display480) f_printf(&f, "display=480\n");
     if (media_config.floppy_real) f_printf(&f, "floppy=real\n");
+    if (media_config.a1200) f_printf(&f, "machine=a1200\n");
     const bool ok = f_close(&f) == FR_OK;
     printf("media: %s %s\n", INI_PATH, ok ? "saved" : "NOT saved");
     return ok;
@@ -226,8 +229,15 @@ bool media_boot(void) {
     bool ok = media_upload(LINK_UP_ROM, media_config.kick);
     if (ok && media_config.ext[0]) ok = media_upload(LINK_UP_EXT, media_config.ext);
     uint32_t flags = media_config.drive1 ? LINK_BOOT_DF1 : 0;
-    const uint32_t chip = media_config.chip_kb >= 2048 ? 2u : media_config.chip_kb >= 1024 ? 1u : 0u;
-    const uint32_t slow = media_config.slow_kb == 0 ? 1u : media_config.slow_kb >= 1024 ? 2u : 0u;
+    uint32_t chip = media_config.chip_kb >= 2048 ? 2u : media_config.chip_kb >= 1024 ? 1u : 0u;
+    uint32_t slow = media_config.slow_kb == 0 ? 1u : media_config.slow_kb >= 1024 ? 2u : 0u;
+    if (media_config.a1200) {
+        /* Alice's 2 MB of chip RAM and no slow RAM (its PSRAM is the
+         * A1200's Fast RAM, see the slave's MemoryBoot.c). */
+        flags |= LINK_BOOT_A1200;
+        chip = 2u;
+        slow = 1u;
+    }
     flags |= chip << LINK_BOOT_CHIP_SHIFT | slow << LINK_BOOT_SLOW_SHIFT;
     if (media_config.ntsc) flags |= LINK_BOOT_NTSC;
     else if (!media_config.display480) flags |= LINK_BOOT_ROWS256;

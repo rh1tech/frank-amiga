@@ -46,8 +46,10 @@ tools/flash.sh master build/master/frank-amiga-master.elf
   cmake --build build/slave-prof
   ```
 
-  `FRANK_PROF` prints per-core cycle budgets each report;
-  `PAR_CPU_SHIFT=2;FRANK_A1200_TEST=1` runs a 14 MHz 68EC020.
+  `FRANK_PROF` prints per-core cycle budgets each report (10,080 k cycles
+  a PAL frame per core at 504 MHz).
+- The A1200 is a run-time choice (`machine a1200` on the master console;
+  ini `machine=a1200`), not a build.
 - **SRAM is nearly full** on both chips (slave ~441 KB of .bss, the hot files
   run from RAM: see `slave/memmap_slave.ld`). A link error
   `region 'RAM' overflowed` means new hot code; put cold paths in a file that
@@ -186,6 +188,27 @@ tools/profile_lines.py <elf> 4000                                   # per source
 
 Non-halting PC sampling (DWT_PCSR). Profile while the slow part is on
 screen: watch the slave's fps line and start sampling when it drops.
+
+### Native build of the board's display path
+
+`BOARD=1 native/build.sh` builds `build/native/omega-board`: the slave's
+message stream (`slave/src/host_link.c`) rendered by the master's Denise
+files (`master/src/denise/`), so its frames are the board's, bit for bit
+(the plain native build renders through Omega's own ARGB path instead).
+AGA exists only on this path. `OMEGA_MACHINE=a1200` makes it an A1200:
+
+```sh
+BOARD=1 native/build.sh
+OMEGA_MACHINE=a1200 OMEGA_FAST_RAM_KB=2048 \
+  OMEGA_ROM=assets/rom/aros/aros-amiga-m68k-rom.bin \
+  OMEGA_EXT_ROM=assets/rom/aros/aros-amiga-m68k-ext.bin \
+  build/native/omega-board assets/adf/SANITY-Roots.adf 3800000 78300 3000
+```
+
+`OMEGA_REGS_AT=<frame>` prints the display registers (AGA ones too),
+`OMEGA_DF0_SWAP=<frame>:<adf>` changes disks, and an `EXTRA_CFLAGS=-DFRANK_PC_RING`
+build with `OMEGA_RING_WILD=1` prints the last 4096 PCs when the CPU leaves
+memory or runs into empty memory.
 
 ### Native build and regressions
 

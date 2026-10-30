@@ -18,6 +18,8 @@ typedef struct {
     bool ntsc;                  /* NTSC machine (60 Hz), else PAL */
     bool display480;            /* PAL on 640x480 (240 rows) instead of 640x512 */
     bool floppy_real;           /* disks at real speed, else as fast as DMA asks */
+    bool a1200;                 /* an A1200 (AGA, 68EC020 14 MHz, 2 MB chip +
+                                 * 2 MB Fast), else an A500 */
     uint16_t chip_kb, slow_kb;  /* 512/1024/2048, 0/512/1024 */
 } media_config_t;
 extern media_config_t media_config;

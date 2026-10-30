@@ -93,6 +93,7 @@ enum {
     LINK_BOOT_NTSC = 0x4000,    /* an NTSC machine (60 Hz, 263 lines)       */
     LINK_BOOT_ROWS256 = 0x8000, /* the display shows all 256 image rows     */
     LINK_BOOT_FLOPPY_REAL = 0x10000, /* disks at real speed (LINK_EV_FLOPPY) */
+    LINK_BOOT_A1200 = 0x20000,  /* an A1200: AGA, 68EC020 at 14 MHz        */
     /* bits 8-9: chip RAM (0 512 KB, 1 1 MB, 2 2 MB); bits 10-11: slow RAM
      * at 0xC00000 (0 512 KB, 1 none, 2 1 MB). 0 is an A500's 512 + 512. */
     LINK_BOOT_CHIP_SHIFT = 8,

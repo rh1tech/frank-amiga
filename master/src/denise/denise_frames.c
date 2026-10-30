@@ -75,6 +75,13 @@ static inline uint32_t ocs_rgb888(uint32_t c) {
            nib8[c & 15u];
 }
 
+// frank-amiga AGA: 8-bit component -> 8 bits in the video mode's range.
+static uint8_t c8[256];
+static inline uint32_t aga_rgb888(uint32_t c) {
+    return (uint32_t)c8[(c >> 16) & 255u] << 16 | (uint32_t)c8[(c >> 8) & 255u] << 8 |
+           c8[c & 255u];
+}
+
 static inline uint8_t *dvi_image_row(uint8_t *frame, uint y) {
     return frame + y * DVI_FRAME_W;
 }
@@ -93,14 +100,18 @@ uint8_t *__not_in_flash_func(dvi_display_direct_acquire)(
     return source_frames[direct_target];
 }
 
-void __not_in_flash_func(dvi_display_direct_publish)(uint16_t border) {
+void __not_in_flash_func(dvi_display_direct_publish)(uint32_t border) {
     if (direct_target < 0)
         return;
     frame_indexed[direct_target] = true;
-    frame_border[direct_target] = ocs_rgb888(border);
+    frame_border[direct_target] = !frame_records[rec_target].aga ? ocs_rgb888(border)
+                                : aga_rgb888((border >> 24) & 1u ? 0u : border);
     buf_rec[direct_target] = (uint8_t)rec_target;
     __atomic_fetch_or(&frame_state, FRAME_PENDING, __ATOMIC_RELEASE);
     direct_target = -1;
+#ifdef FRANK_NATIVE_BOARD
+    native_frame_published();   // scans it out at once (native/board_native.c)
+#endif
 }
 
 // Interlaced frames (BPLCON0 LACE): core 1 draws each field into the
@@ -119,16 +130,20 @@ uint8_t *__not_in_flash_func(dvi_display_field_acquire)(
     return source_frames[field];
 }
 
-void __not_in_flash_func(dvi_display_field_publish)(uint16_t border) {
+void __not_in_flash_func(dvi_display_field_publish)(uint32_t border) {
     if (field_target < 0)
         return;
     frame_indexed[field_target] = true;
-    frame_border[field_target] = ocs_rgb888(border);
+    frame_border[field_target] = !frame_records[rec_target].aga ? ocs_rgb888(border)
+                               : aga_rgb888((border >> 24) & 1u ? 0u : border);
     buf_rec[field_target] = (uint8_t)rec_target;
     weave_last = field_target;
     weave_ready |= 1u << field_target;
     weave_new_field = true;
     field_target = -1;
+#ifdef FRANK_NATIVE_BOARD
+    native_frame_published();
+#endif
 }
 
 void __not_in_flash_func(dvi_display_weave_stop)(void) {
@@ -144,10 +159,15 @@ void __not_in_flash_func(dvi_display_weave_stop)(void) {
 // Scanout state of each indexed frame: its palette after `applied` log
 // entries, as RGB888 (32..63 extra half-brite), and the HAM colour-load
 // table.
+// frank-amiga AGA frames: palette holds the 256 registers (video range),
+// raw them as written (HAM works on those), ehb the half-bright 0..31.
 typedef struct {
-    uint32_t palette[64];
+    uint32_t palette[256];
     uint32_t ham_set[64];
+    uint32_t raw[256];
+    uint32_t ehb[32];
     uint32_t applied;
+    bool aga;
 } scan_state_t;
 static scan_state_t scan_states[2];
 // Branchless HAM:
@@ -167,6 +187,13 @@ static void dvi_init_ham_tables(void) {
 
 static inline void scan_set_register(scan_state_t *st, uint32_t reg,
                                      uint32_t colour) {
+    if (st->aga) {
+        st->raw[reg] = colour;
+        st->palette[reg] = aga_rgb888(colour);
+        if (reg < 32u)
+            st->ehb[reg] = aga_rgb888((colour >> 1) & 0x7f7f7fu);
+        return;
+    }
     const uint32_t rgb = ocs_rgb888(colour);
     st->palette[reg] = rgb;
     st->palette[reg + 32u] = ocs_rgb888((colour >> 1) & 0x777u);
@@ -179,7 +206,9 @@ static void SCAN_FUNC(scan_begin_frame)(int frame) {
         return;
     scan_state_t *st = &scan_states[frame];
     const dvi_indexed_frame_t *rec = &frame_records[frame_rec[frame]];
-    for (uint32_t i = 0; i < 32u; ++i)
+    st->aga = rec->aga;
+    const uint32_t regs = rec->aga ? 256u : 32u;
+    for (uint32_t i = 0; i < regs; ++i)
         scan_set_register(st, i, rec->initial_palette[i]);
     st->applied = 0;
 }
@@ -187,6 +216,13 @@ static void SCAN_FUNC(scan_begin_frame)(int frame) {
 static inline void scan_apply_log(scan_state_t *st,
                                   const dvi_indexed_frame_t *rec,
                                   uint32_t pos) {
+    if (st->aga) {
+        while (st->applied < pos) {
+            const uint32_t entry = rec->palette_log[st->applied++];
+            scan_set_register(st, entry >> 24, entry & 0xffffffu);
+        }
+        return;
+    }
     while (st->applied < pos) {
         const uint32_t entry = rec->palette_log[st->applied++];
         scan_set_register(st, entry >> 12, entry & 0xfffu);
@@ -244,11 +280,95 @@ static uint32_t SCAN_FUNC(scan_ham)(const scan_state_t *st, uint32_t *out,
     return hold;
 }
 
+// frank-amiga AGA rows: colour numbers 0..255; EHB rows show 32..63 as
+// half-bright 0..31; HAM6/HAM8 codes modify the held colour in its 24-bit
+// form, which then goes to the video range.
+static void SCAN_FUNC(scan_aga_indexed)(const uint32_t *palette, uint32_t *out,
+                                        const uint8_t *row, uint32_t x0,
+                                        uint32_t x1) {
+    uint32_t x = x0;
+    for (; x < x1 && (x & 3u); ++x)
+        out[x] = palette[row[x]];
+    for (; x + 4u <= x1; x += 4u) {
+        const uint32_t four = *(const uint32_t *)&row[x];
+        out[x] = palette[four & 255u];
+        out[x + 1u] = palette[(four >> 8) & 255u];
+        out[x + 2u] = palette[(four >> 16) & 255u];
+        out[x + 3u] = palette[four >> 24];
+    }
+    for (; x < x1; ++x)
+        out[x] = palette[row[x]];
+}
+
+static void SCAN_FUNC(scan_aga_ehb)(const scan_state_t *st, uint32_t *out,
+                                    const uint8_t *row, uint32_t x0,
+                                    uint32_t x1) {
+    for (uint32_t x = x0; x < x1; ++x) {
+        const uint32_t v = row[x];
+        out[x] = (v & 0xe0u) == 0x20u ? st->ehb[v & 31u] : st->palette[v];
+    }
+}
+
+static uint32_t SCAN_FUNC(scan_aga_ham)(const scan_state_t *st, uint32_t *out,
+                                        const uint8_t *row, uint32_t x0,
+                                        uint32_t x1, uint32_t hold,
+                                        bool ham8) {
+    uint32_t last = ~0u, pixel = 0;
+    for (uint32_t x = x0; x < x1; ++x) {
+        const uint32_t code = row[x];
+        if (code != last) {
+            // A code repeated (LORES doubles every pixel) changes nothing.
+            last = code;
+            if (ham8) {
+                const uint32_t d = code & 0xfcu;
+                switch (code & 3u) {
+                case 0: hold = st->raw[code >> 2]; break;
+                case 1: hold = (hold & 0xffff03u) | d; break;
+                case 2: hold = (hold & 0x03ffffu) | d << 16; break;
+                default: hold = (hold & 0xff03ffu) | d << 8; break;
+                }
+            } else {
+                const uint32_t d = (code & 15u) << 4;
+                switch ((code >> 4) & 3u) {
+                case 0: hold = st->raw[code & 15u]; break;
+                case 1: hold = (hold & 0xffff00u) | d; break;
+                case 2: hold = (hold & 0x00ffffu) | d << 16; break;
+                default: hold = (hold & 0xff00ffu) | d << 8; break;
+                }
+            }
+            pixel = aga_rgb888(hold);
+        }
+        out[x] = pixel;
+    }
+    return hold;
+}
+
 static uint32_t scan_right_border;
 
 // Expands image row y of `frame` into out[0..640); returns the row's left
 // border colour (COLOR00 as it began) and sets scan_right_border.
+// The border: COLOR00, or black with AGA's BRDRBLNK.
+static inline uint32_t scan_border(const scan_state_t *st,
+                                   const dvi_indexed_frame_t *rec) {
+    return rec->border_blank ? (uint32_t)c8[0] * 0x010101u : st->palette[0];
+}
+
+// frank-amiga: frames whose scan state must start over (their palette from
+// the record) before their next row: set at the display frame start, which
+// runs in the HSTX DMA interrupt and must stay short (an AGA frame's 256
+// registers took long enough there to desynchronise the DMA chain); done
+// by the row expansion interrupt, two lines ahead of the row.
+static volatile uint32_t scan_restart;
+
+static void scan_restart_pending(int frame) {
+    const uint32_t bit = 1u << frame;
+    // Atomically: the DMA interrupt may set another frame's bit meanwhile.
+    if (__atomic_fetch_and(&scan_restart, ~bit, __ATOMIC_ACQ_REL) & bit)
+        scan_begin_frame(frame);
+}
+
 static uint32_t SCAN_FUNC(scan_expand_row)(int frame, uint y, uint32_t *out) {
+    scan_restart_pending(frame);
     const uint8_t *row = dvi_image_row(source_frames[frame], y);
     if (!frame_indexed[frame]) {
         scan_fill(out, 0, AMIGA_SOURCE_WIDTH, 0);
@@ -261,19 +381,22 @@ static uint32_t SCAN_FUNC(scan_expand_row)(int frame, uint y, uint32_t *out) {
     const uint32_t last = rec->row_segment[y + 1u];
     if (first == last) {
         if (rec->segment_overflow && first == rec->segments_used) {
-            scan_indexed(st->palette, out, row, 0, AMIGA_SOURCE_WIDTH);
+            if (st->aga)
+                scan_aga_indexed(st->palette, out, row, 0, AMIGA_SOURCE_WIDTH);
+            else
+                scan_indexed(st->palette, out, row, 0, AMIGA_SOURCE_WIDTH);
         } else {
             uint32_t pos = rec->row_log[y];
             if (pos > rec->log_used)
                 pos = rec->log_used;
             scan_apply_log(st, rec, pos);
-            scan_fill(out, 0, AMIGA_SOURCE_WIDTH, st->palette[0]);
+            scan_fill(out, 0, AMIGA_SOURCE_WIDTH, scan_border(st, rec));
         }
-        scan_right_border = st->palette[0];
-        return st->palette[0];
+        scan_right_border = scan_border(st, rec);
+        return scan_border(st, rec);
     }
     scan_apply_log(st, rec, DVI_SEGMENT_POS(rec->segment[first]));
-    const uint32_t border = st->palette[0];
+    const uint32_t border = scan_border(st, rec);
     uint32_t min = AMIGA_SOURCE_WIDTH, max = 0;
     for (uint32_t i = first; i < last; ++i) {
         const uint32_t seg = rec->segment[i];
@@ -281,6 +404,25 @@ static uint32_t SCAN_FUNC(scan_expand_row)(int frame, uint y, uint32_t *out) {
         if (DVI_SEGMENT_X1(seg) > max) max = DVI_SEGMENT_X1(seg);
     }
     scan_fill(out, 0, min, border);
+    if (st->aga) {
+        const uint32_t mode = rec->row_mode[y];
+        uint32_t hold = st->raw[0];
+        for (uint32_t i = first; i < last; ++i) {
+            const uint32_t seg = rec->segment[i];
+            scan_apply_log(st, rec, DVI_SEGMENT_POS(seg));
+            const uint32_t x0 = DVI_SEGMENT_X0(seg), x1 = DVI_SEGMENT_X1(seg);
+            if (DVI_SEGMENT_HAM(seg))
+                hold = scan_aga_ham(st, out, row, x0, x1, hold,
+                                    (mode & DVI_ROW_HAM8) != 0);
+            else if (mode & DVI_ROW_EHB)
+                scan_aga_ehb(st, out, row, x0, x1);
+            else
+                scan_aga_indexed(st->palette, out, row, x0, x1);
+        }
+        scan_right_border = scan_border(st, rec);
+        scan_fill(out, max, AMIGA_SOURCE_WIDTH, scan_right_border);
+        return border;
+    }
     uint32_t hold = border;
     for (uint32_t i = first; i < last; ++i) {
         const uint32_t seg = rec->segment[i];
@@ -292,7 +434,7 @@ static uint32_t SCAN_FUNC(scan_expand_row)(int frame, uint y, uint32_t *out) {
             scan_indexed(st->palette, out, row, DVI_SEGMENT_X0(seg),
                          DVI_SEGMENT_X1(seg));
     }
-    scan_right_border = st->palette[0];
+    scan_right_border = scan_border(st, rec);
     scan_fill(out, max, AMIGA_SOURCE_WIDTH, scan_right_border);
     return border;
 }
@@ -321,8 +463,7 @@ void SCAN_FUNC(denise_frame_start)(uint32_t frame) {
         }
         frame_rec[0] = buf_rec[0];
         frame_rec[1] = buf_rec[1];
-        scan_begin_frame(0);
-        scan_begin_frame(1);
+        __atomic_fetch_or(&scan_restart, 3u, __ATOMIC_RELEASE);
         video_set_weave(true);
         return;
     }
@@ -341,7 +482,7 @@ void SCAN_FUNC(denise_frame_start)(uint32_t frame) {
         dvi_frames_shown++;
     }
     frame_rec[active_frame] = buf_rec[active_frame];
-    scan_begin_frame(active_frame);
+    __atomic_fetch_or(&scan_restart, 1u << active_frame, __ATOMIC_RELEASE);
 }
 
 void SCAN_FUNC(denise_row)(uint32_t row, uint32_t field, uint32_t *out, uint32_t width) {
@@ -358,10 +499,18 @@ void SCAN_FUNC(denise_row)(uint32_t row, uint32_t field, uint32_t *out, uint32_t
     osd_overlay_row(row, out, width);
 }
 
+// SRAM scratch before denise_frames_init() (boot benchmarks): a frame
+// buffer, cleared there.
+void *denise_frames_scratch(void) {
+    return sram_frames[0];
+}
+
 void denise_frames_init(void *records) {
     frame_records = (dvi_indexed_frame_t *)records;
     for (uint i = 0; i < 16u; ++i)
         nib8[i] = video_nibble_to_8(i);
+    for (uint i = 0; i < 256u; ++i)   // AGA: the same range, 8-bit steps
+        c8[i] = (uint8_t)(nib8[0] + ((nib8[15] - nib8[0]) * i + 127u) / 255u);
     dvi_init_ham_tables();
     memset(sram_frames, 0, sizeof sram_frames);
     frame_state = 0;

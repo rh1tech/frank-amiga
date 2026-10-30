@@ -33,7 +33,31 @@ enum {
     // raster columns [low half, high half) (signed); outside, the border
     // (the horizontal display window, applied after the planes are placed).
     MSG_CLIP,
+    // frank-amiga AGA: a run of 8-plane blocks (as MSG_LORES: count - 1 in
+    // header bits 24..27, HAM bit 23, MSG_RUN_DPF), each MSG_AGA_WORDS
+    // words (planes 1/2, 3/4, 5/6, 7/8; header bits 29..30: words - 1), at
+    // the row's Lisa mode (MSG_X X_MODE: resolution, planes).
+    MSG_AGA,
+    // frank-amiga AGA: extended messages, the kind in header bits 23..26.
+    MSG_X,
 };
+#define MSG_AGA_WORDS(h) ((((h) >> 29) & 3u) + 1u)
+#define MSG_AGA_WORDS_BITS(w) (((uint32_t)(w) - 1u) << 29)
+// MSG_X kinds. The header's x field (bits 13..22) carries a count.
+enum {
+    X_PALETTE,  // + count words: register << 24 | 0xRRGGBB
+    X_COLOUR,   // + 2 * count words: raster column | register << 16, then
+                //   0xRRGGBB, one change each, in order (as MSG_COLOUR)
+    X_MODE,     // + 1 word: image row `row`'s Lisa mode (X_MODE_*), sent
+                //   before its first AGA block and whenever it changes
+};
+#define MSG_X_HEADER(kind, row, count) \
+    MSG_HEADER(MSG_X, row, count, (uint32_t)(kind))
+// X_MODE word: Host.h.
+// AGA MSG_SPRITE: colour base / 4 in header extra bits 0..4 and 7 (OCS: the
+// base itself, 16..28, in bits 0..4).
+#define MSG_SPRITE_AGA_BASE(extra) \
+    ((((extra) & 31u) | (((extra) >> 7) & 1u) << 5) << 2)
 // frank-amiga: HIRES/LORES run header extra bit 5 (header bit 28): the
 // run's blocks are dual playfield (planes 1/3/5 and 2/4/6 apart).
 #define MSG_RUN_DPF (1u << 28)

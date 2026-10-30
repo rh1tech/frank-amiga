@@ -32,6 +32,10 @@
 //                       drive (omega/Gayle.c; see make_hdf.sh)
 //   OMEGA_MOUSE=<list>  move and click: "frame:dx:dy:buttons,..." (counts,
 //                       spread two a frame; buttons bit 0 left, 1 right)
+//   OMEGA_MACHINE=a1200  an A1200: AGA chipset, 68EC020 at 14 MHz (two
+//                       cycles a colour clock more), 2 MB chip RAM, no Fast
+//                       or slow RAM unless asked; runs the board's
+//                       scheduling (OMEGA_CATCHUP)
 //   OMEGA_KEYS=<list>   type Amiga raw keys: "frame:code,..." (hex code),
 //                       e.g. "200:04,260:02" presses and releases key 4 at
 //                       frame 200, then key 2 at frame 260.
@@ -57,6 +61,7 @@
 #include "../omega/DMA.h"
 #include "../omega/Floppy.h"
 #include "../omega/VideoStandard.h"
+#include "../omega/Machine.h"
 #include "../omega/m68k.h"
 #include "../omega/KickSmash.h"
 #include "kicksmash_native.h"
@@ -126,7 +131,16 @@ void frankPcRing(unsigned pc) {
     static long post = -2;
     if (post == -2) { const char *e = getenv("OMEGA_RING_POST"); post = e ? atol(e) : 0; }
     static long left = -1;      // instructions still to record after the trigger
-    if (!done && left < 0 && (pc < 0x400u || (at >= 0 && (long)native_frame_counter >= at &&
+    // OMEGA_RING_WILD=1: trigger when the PC leaves memory (2 MB .. 14 MB),
+    // instead of below 0x400 (code that lives there).
+    static int wild = -1;
+    if (wild < 0) wild = getenv("OMEGA_RING_WILD") != NULL;
+    // ... or 16 opcodes 0000 (ori.b #0,d0: empty memory) in a row.
+    static int zeros;
+    zeros = (pc < 0xFFFFFEu && !low16Meg[pc] && !low16Meg[pc + 1]) ? zeros + 1 : 0;
+    const int trig = wild ? (pc >= 0x200000u && pc < 0xE00000u) || zeros == 16
+                          : pc < 0x400u;
+    if (!done && left < 0 && (trig || (at >= 0 && (long)native_frame_counter >= at &&
                                               (atPc < 0 || pc == (unsigned)atPc))))
         left = post;
     if (!done && left >= 0 && left-- == 0) {
@@ -313,6 +327,17 @@ int main(int argc, char **argv) {
     // board; 0 for none).
     // frank-amiga: OMEGA_FLOPPY_REAL=1, disks at real speed (ini floppy=real).
     if (getenv("OMEGA_FLOPPY_REAL")) floppyRealSpeed = 1;
+    const int a1200 = getenv("OMEGA_MACHINE") &&
+                      strcmp(getenv("OMEGA_MACHINE"), "a1200") == 0;
+    if (a1200) {
+        omegaAga = 1;
+        omegaCpuShift = 2;
+        printf("  machine: A1200 (AGA, 68EC020 14 MHz, 2 MB chip)\n");
+    }
+    if (getenv("OMEGA_SLOW_KB")) {   // frank-amiga: slow RAM at 0xC00000 (KB)
+        extern uint32_t nativeSlowSize;
+        nativeSlowSize = (uint32_t)atoi(getenv("OMEGA_SLOW_KB")) << 10;
+    }
     if (getenv("OMEGA_A500")) {   // frank-amiga: 512 KB chip + 512 KB slow
         extern uint32_t nativeChipMask, nativeSlowSize;
         nativeChipMask = 0x7FFFFu;
@@ -337,11 +362,11 @@ int main(int argc, char **argv) {
         }
     }
     const char *fastKb = getenv("OMEGA_FAST_RAM_KB");
-    expansionFastRamSize = (fastKb ? (uint32_t)atoi(fastKb) : 2048u) << 10;
+    expansionFastRamSize = (fastKb ? (uint32_t)atoi(fastKb) : a1200 ? 0u : 2048u) << 10;
     // OMEGA_RTG: the Picasso II+ RTG card (omega/Picasso2.c): 0 for none,
     // 1024 for 1 MB of VRAM (as the board has), else 2 MB.
     const char *rtg = getenv("OMEGA_RTG");
-    expansionPicasso2Vram = !rtg ? P2_VRAM_SIZE
+    expansionPicasso2Vram = !rtg ? (a1200 ? 0 : P2_VRAM_SIZE)
                           : atoi(rtg) == 0 ? 0
                           : atoi(rtg) == 1024 ? P2_VRAM_SIZE / 2 : P2_VRAM_SIZE;
     // OMEGA_P2_DEBUG=1: log the RTG card's blits (and the end of each
@@ -354,7 +379,7 @@ int main(int argc, char **argv) {
     if (cpuType && strcmp(cpuType, "68020") == 0) {
         m68k_set_cpu_type(M68K_CPU_TYPE_68020);
         printf("  CPU: 68020\n");
-    } else if (cpuType && strcmp(cpuType, "68ec020") == 0) {
+    } else if ((cpuType && strcmp(cpuType, "68ec020") == 0) || a1200) {
         cpu_select_68020(1);
     }
     ChipsetInit();
@@ -382,7 +407,7 @@ int main(int argc, char **argv) {
         }
 #else
         static int catchup = -1, balance;
-        if (catchup < 0) catchup = getenv("OMEGA_CATCHUP") != NULL;
+        if (catchup < 0) catchup = getenv("OMEGA_CATCHUP") != NULL || omegaAga;
         if (catchup) {
             // frank-amiga: the board's scheduling (DMA.c dmaRunSlice()).
             extern int dmaRunSlice(int *);
@@ -429,7 +454,7 @@ int main(int argc, char **argv) {
             if (dat == -2) { const char *e = getenv("OMEGA_DUMP_AT"); dat = e ? atol(e) : -1; }
             if (dat >= 0 && (long)native_frame_counter == dat) {
                 FILE *f = fopen("chip.bin", "wb");
-                if (f) { fwrite(low16Meg, 1, 0x80000, f); fclose(f); }
+                if (f) { fwrite(low16Meg, 1, 0x400000, f); fclose(f); }
                 printf("DUMP f%lu chip.bin\n", native_frame_counter);
                 dat = -1;
             }
@@ -444,6 +469,9 @@ int main(int argc, char **argv) {
                        chipset.ddfstrt, chipset.ddfstop, chipset.diwstrt, chipset.diwstop,
                        chipset.bpl1mod, chipset.bpl2mod, chipset.bpl1pt, chipset.bpl2pt, chipset.bpl3pt,
                        chipset.bpl4pt, chipset.bpl5pt, chipset.bpl6pt, chipset.cop1lc, chipset.dmaconr);
+                printf("AGA fmode %04x bplcon3 %04x bplcon4 %04x diwhigh %04x bpl7 %06x bpl8 %06x\n",
+                       internal.fmode, chipset.bplcon3, internal.bplcon4, chipset.diwhigh,
+                       chipset.bpl7pt, chipset.bpl8pt);
                 printf("CPU f%lu pc %06x sr %04x d0 %08x d1 %08x a0 %08x a7 %08x intena %04x intreq %04x"
                        " dsklen %04x dskpt %06x adkcon %04x ciaa.pra %02x ciab.prb %02x\n",
                        native_frame_counter, m68k_get_reg(NULL, M68K_REG_PC) & 0xffffff,

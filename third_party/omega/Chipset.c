@@ -46,6 +46,16 @@
 #endif
 
 Chipset_t chipset;
+// frank-amiga native: OMEGA_REGW_LOG logs these AGA register writes too.
+#ifdef PICO_BUILD
+#define frankRegLogAga(name, value) ((void)0)
+#else
+void frankRegLog(const char *, uint16_t);
+#define frankRegLogAga(name, value) frankRegLog(name, value)
+#endif
+// frank-amiga: the machine (Machine.h); an A500 unless set before ChipsetInit().
+int omegaAga;
+int omegaCpuShift = 1;
 Internal_t internal;
 
 int planeMask[]={
@@ -64,7 +74,9 @@ void ChipsetInit(){
     
     internal.LOF = 1;   // long frames unless interlaced
     internal.chipramW = (uint16_t*)CHIPRAM_BASE_PTR;
-    chipset.deniseid = 15; //set DeniseID to OCS
+    // DENISEID: Lisa (AGA) answers $F8; OCS Denise has no such register
+    // (the old value stays).
+    chipset.deniseid = omegaAga ? 0x00F8 : 15;
     chipset.dmaconr = 0;
     chipset.copcon = 0;
     chipset.cop1lc = 0;
@@ -829,11 +841,18 @@ void bpl8ptl(uint16_t value){
 }
 
 void bplcon0(uint16_t value){
+    frankRegLogAga("BPLCON0", value);
     chipset.bplcon0 = value;
     dmaLineStateDirty = 1;
 
     int planes = (value >> 12) & 7 ;
     int maximumPlanes = (value & 0x8000) ? 4 : 6;
+    // AGA: BPU3 (bit 4) makes 8; how many a line can fetch is Alice's
+    // business (FMODE, DMA.c).
+    if (omegaAga) {
+        planes |= (value >> 1) & 8;
+        maximumPlanes = 8;
+    }
     if (planes > maximumPlanes)
         planes = maximumPlanes;
 
@@ -844,9 +863,11 @@ void bplcon1(uint16_t value){
     chipset.bplcon1 = value;
 }
 void bplcon2(uint16_t value){
+    frankRegLogAga("BPLCON2", value);
     chipset.bplcon2 = value;
 }
 void bplcon3(uint16_t value){
+    frankRegLogAga("BPLCON3", value);
     chipset.bplcon3 = value;
 }
 
@@ -857,7 +878,8 @@ void bpl2mod(uint16_t value){
     chipset.bpl2mod = (int16_t)value >> 1;
 }
 void bplcon4(uint16_t value){
-    //No AGA support yet
+    frankRegLogAga("BPLCON4", value);
+    internal.bplcon4 = value;
 }
 
 void bpl1dat(uint16_t value){
@@ -963,6 +985,40 @@ SPRITE_REGISTERS(7)
 #else
 #define COLOUR_FUNC(name) name
 #endif
+// frank-amiga AGA: COLORxx sets colour register BPLCON3 BANK * 32 + n, all
+// eight bits of each component from the four written (each nibble twice),
+// or with LOCT only the low nibbles (the second half of a 24-bit colour).
+static void __attribute__((noinline)) COLOUR_FUNC(setColourAga)(unsigned n,
+                                                               uint16_t value) {
+    const unsigned reg = ((chipset.bplcon3 >> 8) & 0xE0u) | n;
+    const uint32_t old = internal.agaPalette[reg];
+    const uint32_t nib = (uint32_t)(value & 0xf00u) << 8 |
+                         (uint32_t)(value & 0x0f0u) << 4 | (value & 0x00fu);
+    const uint32_t c = (chipset.bplcon3 & 0x200u) ? (old & 0xF0F0F0u) | nib
+                                                  : nib << 4 | nib;
+    if (c == old)
+        return;
+    internal.agaPalette[reg] = c;
+    if (reg < 32) {
+        // The OCS view (sprites, fallback renderers): the high nibbles.
+        (&chipset.color00)[reg] = (uint16_t)((c >> 12 & 0xf00u) |
+                                             (c >> 8 & 0xf0u) | (c >> 4 & 0xfu));
+#ifdef PICO_BUILD
+        paletteArgbDirty = 1;
+#else
+        internal.palette[reg] = 0xFF000000u | c;
+        internal.palette332[reg] = omegaRGB332(internal.palette[reg]);
+#endif
+    }
+    internal.paletteGeneration += 2;
+#ifdef PICO_BUILD
+    hostDirectColour((int)reg, old, c);
+#else
+    if (hostDirectActive)
+        hostDirectColour((int)reg, old, c);
+#endif
+}
+
 void __attribute__((noinline)) COLOUR_FUNC(setColour)(unsigned n,
                                                              uint16_t value){
     _Static_assert(offsetof(Chipset_t, color31) - offsetof(Chipset_t, color00) ==
@@ -971,6 +1027,10 @@ void __attribute__((noinline)) COLOUR_FUNC(setColour)(unsigned n,
     extern uint32_t dma_cyc_colour;
     const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
 #endif
+    if (omegaAga) {
+        setColourAga(n, value);
+        return;
+    }
     const uint16_t old = (&chipset.color00)[n];
     // frank-amiga: a write of the value already there changes nothing
     // (half the Copper's writes in State of the Art's chunky part: COLOR01
@@ -1132,7 +1192,11 @@ void beamcon0(uint16_t value){
 }
 
 void fmode(uint16_t value){
-    //no aga support yet
+    if (!omegaAga)
+        return;     // OCS/ECS: no such register
+    frankRegLogAga("FMODE", value);
+    internal.fmode = value;
+    dmaLineStateDirty = 1;
 }
 
 void noop(uint16_t value){

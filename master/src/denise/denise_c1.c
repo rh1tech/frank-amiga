@@ -92,7 +92,15 @@ static uint16_t c1_mark_pos;       // its palette-log position
 #define C1_FUNC(name) \
     __attribute__((optimize("no-tree-loop-distribute-patterns"))) \
     __not_in_flash_func(name)
-static uint16_t c1_palette[32];   // current colours, 0x0RGB
+// Current colours: 0x0RGB, or on an AGA machine 256 of 0xRRGGBB.
+static uint32_t c1_palette[256];
+static bool c1_aga;               // frank-amiga: the frame is AGA (MSG_BEGIN)
+static uint32_t c1_aga_mode;      // the row's Lisa mode (X_MODE)
+static uint8_t c1_row_mode;       // its DVI_ROW_* bits for the record
+// frank-amiga AGA: sprite pixels of the open row (no 0x40 flag to mark
+// them: colour numbers use all 8 bits), a bit per column.
+static uint32_t c1_sprite_mask[DVI_DIRECT_IMAGE_WIDTH / 32];
+static int c1_sprite_mask_row = -1;
 static bool c1_dpf_block;         // frank-amiga: the block being placed is DPF
 static void dpfFlush(void);
 volatile uint32_t hostCaptureHold; // debug: non-zero stops drawing new frames
@@ -124,8 +132,8 @@ static void C1_FUNC(c1Record)(int y, int x0, int x1);
 
 // Sprite pixels for the right edge of a rotated row: those columns come
 // from the next beam line's first fetch, after the row's sprites, so the
-// pixels wait here (colour, 0x80: behind) until the row is left.
-static uint8_t c1_tail[OMEGA_DDF_ROTATED_PIXELS];
+// pixels wait here (colour, 0x100: behind) until the row is left.
+static uint16_t c1_tail[OMEGA_DDF_ROTATED_PIXELS];
 static bool c1_tail_pending;
 
 // The columns already drawn on the open row y.
@@ -166,6 +174,21 @@ static void __attribute__((noinline)) C1_FUNC(c1SpritePixel)(int y, int ix, uint
         else if (x0 < *min) *min = x0;
         else *max = x1;
     }
+    if (c1_aga) {
+        // AGA: colour numbers are 8 bits; the open row's sprite pixels are
+        // marked in c1_sprite_mask instead of with 0x40.
+        if (c1_sprite_mask_row != y) {
+            c1_sprite_mask_row = y;
+            for (int k = 0; k < DVI_DIRECT_IMAGE_WIDTH / 32; ++k)
+                c1_sprite_mask[k] = 0;
+        }
+        const uint32_t bit = 1u << (ix & 31);
+        if (behind && line[ix] != 0 && !(c1_sprite_mask[ix >> 5] & bit))
+            return;
+        c1_sprite_mask[ix >> 5] |= bit;
+        line[ix] = colour;
+        return;
+    }
     // Behind the playfield: only over colour 0 (or other sprites).
     if (behind && line[ix] != 0 && !(line[ix] & 0x40u))
         return;
@@ -183,12 +206,12 @@ static void C1_FUNC(c1SpriteTailFlush)(void) {
     if (on_row)
         c1DrawnRange(y, &min, &max);
     for (int k = 0; k < OMEGA_DDF_ROTATED_PIXELS; ++k) {
-        const uint8_t v = c1_tail[k];
+        const uint16_t v = c1_tail[k];
         if (!v)
             continue;
         c1_tail[k] = 0;
         if (on_row)
-            c1SpritePixel(y, x0 + k, v & 0x7fu, (v & 0x80u) != 0, &min, &max);
+            c1SpritePixel(y, x0 + k, (uint8_t)v, (v & 0x100u) != 0, &min, &max);
     }
 }
 
@@ -206,7 +229,7 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
     int min, max;
     c1DrawnRange(y, &min, &max);
     const int tail_x0 = DVI_DIRECT_IMAGE_WIDTH - c1_rotation;
-    const uint32_t base = extra & 0x1fu;
+    const uint32_t base = c1_aga ? MSG_SPRITE_AGA_BASE(extra) : extra & 0x1fu;
     const bool attached = (extra >> 5) & 1u;
     const bool behind = (extra >> 6) & 1u;
     for (int i = 0; i < 16; ++i) {
@@ -216,7 +239,7 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
             v |= ((cd >> bit) & 1u) << 2 | ((cd >> (16 + bit)) & 1u) << 3;
         if (!v)
             continue;
-        const uint8_t colour = (uint8_t)(0x40u | (base + v));
+        const uint8_t colour = (uint8_t)(c1_aga ? base + v : 0x40u | (base + v));
         for (int j = 0; j < 2; ++j) {
             int ix = x + 2 * i + j;
             if (c1_narrow) {
@@ -231,7 +254,7 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
             if (ix < 0 || ix >= DVI_DIRECT_IMAGE_WIDTH)
                 continue;
             if (c1_rotation && ix >= tail_x0) {
-                c1_tail[ix - tail_x0] = (uint8_t)(colour | (behind ? 0x80u : 0u));
+                c1_tail[ix - tail_x0] = (uint16_t)(colour | (behind ? 0x100u : 0u));
                 c1_tail_pending = true;
                 continue;
             }
@@ -254,6 +277,8 @@ static void C1_FUNC(c1Record)(int y, int x0, int x1) {
         return;
     while (c1_open_row < y)
         rec->row_segment[++c1_open_row] = (uint16_t)used;
+    if (c1_aga)
+        rec->row_mode[y] = c1_row_mode;
     const uint32_t pos = rec->log_used;
     if (used > rec->row_segment[y]) {
         uint32_t *last = &rec->segment[used - 1u];
@@ -444,6 +469,18 @@ static void C1_FUNC(dpfPlace)(int y, int image_x, const uint8_t *pixels,
 static inline void C1_FUNC(c1Copy)(uint8_t *line,
                                                const uint8_t *pixels,
                                                int y, int x, int count) {
+    if (c1_aga && y == c1_clip_y) {
+        // frank-amiga AGA: columns outside the window are left out, so
+        // scanout shows the border there (black with BRDRBLNK).
+        int lo = x, hi = x + count;
+        if (lo < c1_clip_x0) lo = c1_clip_x0;
+        if (hi > c1_clip_x1) hi = c1_clip_x1;
+        for (int i = lo; i < hi; ++i)
+            line[i] = pixels[i - x];
+        if (lo < hi)
+            c1Record(y, lo, hi);
+        return;
+    }
     for (int i = 0; i < count; ++i)
         line[x + i] = pixels[i];
     c1ClipRow(line, y, x, x + count);
@@ -553,10 +590,69 @@ static void C1_FUNC(c1Lores)(int row, int x, uint32_t p12,
     c1Place(row, x, pixels, 32);
 }
 
+// frank-amiga AGA: a run of blocks of up to 8 planes (words: planes 1/2,
+// 3/4, 5/6, 7/8, as many as the row's mode has planes), in the row's Lisa
+// mode: 16 pixels each, doubled (LORES), as they are (HIRES) or every
+// other one (SUPERHIRES: the image has 640 columns). Colour numbers get
+// BPLAM; HAM codes go as they are.
+static void C1_FUNC(c1AgaBlocks)(int row, int x, const uint32_t *w, int count,
+                                 uint32_t words, bool ham) {
+    const uint32_t mode = c1_aga_mode;
+    const uint32_t planes = X_MODE_PLANES(mode);
+    const int res = (int)X_MODE_RES(mode);
+    const uint32_t xor = ham ? 0u : X_MODE_BPLAM(mode) * 0x01010101u;
+    const uint32_t pmask = (planes >= 8 ? 0xffu : (1u << planes) - 1u) * 0x01010101u;
+    c1_row_mode = (uint8_t)((ham && planes >= 7 ? DVI_ROW_HAM8 : 0u) |
+                            ((mode & X_MODE_EHB) ? DVI_ROW_EHB : 0u));
+    c1_ham = ham;
+    const int width = 32 >> res;
+    for (int b = 0; b < count; ++b, w += words) {
+        uint16_t p[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        for (uint32_t i = 0; i < words && i < 4u; ++i) {
+            p[2 * i] = (uint16_t)w[i];
+            p[2 * i + 1] = (uint16_t)(w[i] >> 16);
+        }
+        uint8_t px[16];
+        for (int half = 0; half < 2; ++half) {
+            const int shift = half * 8;
+            for (int part = 0; part < 2; ++part) {
+                uint32_t index = C2P(p[0], shift, part) |
+                                 C2P(p[1], shift, part) << 1 |
+                                 C2P(p[2], shift, part) << 2 |
+                                 C2P(p[3], shift, part) << 3 |
+                                 C2P(p[4], shift, part) << 4 |
+                                 C2P(p[5], shift, part) << 5 |
+                                 C2P(p[6], shift, part) << 6 |
+                                 C2P(p[7], shift, part) << 7;
+                index = (index & pmask) ^ xor;
+                uint8_t *o = px + half * 8 + part * 4;
+                o[0] = (uint8_t)index;
+                o[1] = (uint8_t)(index >> 8);
+                o[2] = (uint8_t)(index >> 16);
+                o[3] = (uint8_t)(index >> 24);
+            }
+        }
+        uint8_t pixels[32];
+        if (res == 0) {
+            for (int k = 0; k < 16; ++k)
+                pixels[2 * k] = pixels[2 * k + 1] = px[k];
+        } else if (res == 1) {
+            for (int k = 0; k < 16; ++k)
+                pixels[k] = px[k];
+        } else {
+            for (int k = 0; k < 8; ++k)
+                pixels[k] = px[2 * k];
+        }
+        c1Place(row, x + width * b, pixels, width);
+    }
+}
+
 static void C1_FUNC(c1Begin)(uint32_t layout, uint32_t size,
                              uint32_t frame_no) {
     c1_frame_no = frame_no;
     c1_clip_y = -1;
+    c1_aga = (layout >> 27) & 1u;
+    c1_sprite_mask_row = -1;
     c1_first_row = (int16_t)(layout & 0xffffu);
     c1_step = (int)((layout >> 16) & 0xffu);
     c1_narrow = (layout >> 24) & 1u;
@@ -592,8 +688,13 @@ static void C1_FUNC(c1Begin)(uint32_t layout, uint32_t size,
     if (!c1_image)
         return;
     dvi_indexed_frame_t *rec = c1_record;
-    for (int i = 0; i < 32; ++i)
+    rec->aga = c1_aga;
+    const int regs = c1_aga ? 256 : 32;
+    for (int i = 0; i < regs; ++i)
         rec->initial_palette[i] = c1_palette[i];
+    if (c1_aga)
+        for (int y = 0; y < DVI_MAX_ROWS; ++y)
+            rec->row_mode[y] = 0;
     rec->segments_used = 0;
     rec->log_used = 0;
     rec->segment_overflow = false;
@@ -660,10 +761,11 @@ static void C1_FUNC(c1RowEnd)(int row) {
 }
 
 // Unwritten columns need no fill: scanout shows them in the row's COLOR00.
-static void C1_FUNC(c1End)(uint16_t border) {
+static void C1_FUNC(c1End)(uint32_t border) {
     dpfFlush();
     if (!c1_image)
         return;
+    c1_record->border_blank = c1_aga && (border >> 24) & 1u;
     if (c1_tail_pending)
         c1SpriteTailFlush();
     dvi_indexed_frame_t *rec = c1_record;
@@ -692,12 +794,29 @@ static void C1_FUNC(c1End)(uint16_t border) {
 // Takes the new colours and logs the changed ones for the frame being drawn.
 // frank-amiga: the message carries only the colours in `mask`, in order,
 // two per word.
+// frank-amiga AGA: X_PALETTE, `count` words of register << 24 | 0xRRGGBB.
+static void C1_FUNC(c1PaletteAga)(uint32_t count, const uint32_t *w) {
+    dvi_indexed_frame_t *rec = c1_record;
+    for (uint32_t n = 0; n < count; ++n) {
+        const uint32_t reg = w[n] >> 24, colour = w[n] & 0xffffffu;
+        if (colour == c1_palette[reg])
+            continue;
+        c1_palette[reg] = colour;
+        if (!c1_image)
+            continue;
+        if (c1_open_row < 0 && c1_mark_row < 0)
+            rec->initial_palette[reg] = colour;
+        else if (rec->log_used < DVI_MAX_PALETTE_LOG)
+            rec->palette_log[rec->log_used++] = w[n];
+    }
+}
+
 static void C1_FUNC(c1Palette)(uint32_t mask, const uint32_t *pairs) {
     dvi_indexed_frame_t *rec = c1_record;
     for (uint32_t n = 0; mask; ++n) {
         const uint32_t reg = (uint32_t)__builtin_ctz(mask);
         mask &= mask - 1u;
-        const uint16_t colour = (uint16_t)(pairs[n / 2u] >> (16u * (n & 1u)));
+        const uint32_t colour = (uint16_t)(pairs[n / 2u] >> (16u * (n & 1u)));
         if (colour == c1_palette[reg])
             continue;
         c1_palette[reg] = colour;
@@ -730,7 +849,7 @@ static inline int C1_FUNC(c1ImageX)(int x) {
 // right of the row's runs, or the row has none yet (a border line), the
 // undrawn rest of the row becomes a run of colour 0 (COLOR00) first, so
 // Copper colour changes show in the border too (ATK's colour bars).
-static void C1_FUNC(c1Colour)(int row, int x, int reg, uint16_t value) {
+static void C1_FUNC(c1Colour)(int row, int x, int reg, uint32_t value) {
     dpfFlush();
     if (value == c1_palette[reg])
         return;
@@ -765,7 +884,8 @@ static void C1_FUNC(c1Colour)(int row, int x, int reg, uint16_t value) {
                 DVI_SEGMENT(start, DVI_DIRECT_IMAGE_WIDTH, rec->log_used, 0);
         }
     }
-    rec->palette_log[rec->log_used++] = (uint32_t)reg << 12 | value;
+    rec->palette_log[rec->log_used++] =
+        c1_aga ? (uint32_t)reg << 24 | value : (uint32_t)reg << 12 | value;
     const uint32_t pos = rec->log_used;
     if (!on_row || y != c1_open_row) {
         rec->segments_used = (uint16_t)used;
@@ -798,6 +918,182 @@ static void C1_FUNC(c1Colour)(int row, int x, int reg, uint16_t value) {
     rec->segments_used = (uint16_t)used;
 }
 
+// Renders the messages from tail up to head; returns the new tail.
+static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t tail,
+                                                                 uint32_t head) {
+    unsigned since_audio = 0;
+    while (tail != head) {
+        if (++since_audio == 32u) {   // keep the audio output ring fed
+            since_audio = 0;
+            AUDIO_SERVICE();
+        }
+        // Messages are read in place; only one that may wrap around
+        // the end of the ring is first copied out (MSG_MAX_WORDS: the
+        // longest).
+        uint32_t slot = ringSlot(tail);
+        const uint32_t *msg = &ring[slot];
+        uint32_t wrapped[MSG_MAX_WORDS];
+        if (slot + MSG_MAX_WORDS > RING_WORDS) {
+            for (uint32_t i = 0; i < MSG_MAX_WORDS; ++i) {
+                wrapped[i] = ring[slot];
+                if (++slot == RING_WORDS)
+                    slot = 0;
+            }
+            msg = wrapped;
+        }
+        const uint32_t header = msg[0];
+        const int type = (int)(header & 0xfu);
+        const int row = (int)((header >> 4) & 0x1ffu);
+        const int x = (int)((header >> 13) & 0x3ffu);
+        uint32_t length;
+#ifdef DENISE_MSG_STATS
+        denise_msg_count[type]++;
+#endif
+        switch (type) {
+        case MSG_CLIP: {
+            // The row's window in raster columns, mapped as c1Place()
+            // maps blocks (rotated rows send none). A DPF row still in
+            // its buffer is written first, with its own window.
+            dpfFlush();
+            c1_clip_y = -1;
+            if (!(row % c1_step)) {
+                const int x0 = (int16_t)(msg[1] & 0xffffu);
+                const int x1 = (int16_t)(msg[1] >> 16);
+                const int off = c1_narrow ? HOST_FETCH_LEAD : c1_rotation;
+                c1_clip_y = c1_first_row + row / c1_step;
+                c1_clip_x0 = x0 - off;
+                c1_clip_x1 = x1 - off;
+            }
+            length = 2;
+            break;
+        }
+        case MSG_DPF: {
+            const uint32_t st = header >> 23;
+            dpfFlush();
+            c1_dpf_delta = 2 * ((int)((st & 31u) ^ 16u) - 16);
+            c1_pf2pri = (st >> 5) & 1u;
+            c1_spf = (st >> 6) & 1u;
+            length = 1;
+            break;
+        }
+        case MSG_HIRES: {
+            const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
+            c1_dpf_block = (header & MSG_RUN_DPF) != 0;
+            for (int i = 0; i < count; ++i)
+                c1Hires(row, x + 16 * i, msg[1 + 2 * i], msg[2 + 2 * i]);
+            length = 1 + 2 * (uint32_t)count;
+            break;
+        }
+        case MSG_LORES: {
+            const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
+            c1_dpf_block = (header & MSG_RUN_DPF) != 0;
+            const bool ham = (header >> 23) & 1u;
+            for (int i = 0; i < count; ++i)
+                c1Lores(row, x + 32 * i, msg[1 + 3 * i], msg[2 + 3 * i],
+                        msg[3 + 3 * i], ham);
+            length = 1 + 3 * (uint32_t)count;
+            break;
+        }
+        case MSG_AGA: {
+            const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
+            const uint32_t words = MSG_AGA_WORDS(header);
+            c1_dpf_block = false;   // (AGA dual playfield: not yet)
+            c1AgaBlocks(row, x, &msg[1], count, words, (header >> 23) & 1u);
+            length = 1 + words * (uint32_t)count;
+            break;
+        }
+        case MSG_X: {
+            const uint32_t kind = (header >> 23) & 15u;
+            const uint32_t n = (uint32_t)x;   // the count
+            if (kind == X_PALETTE) {
+                c1PaletteAga(n, &msg[1]);
+                length = 1 + n;
+            } else if (kind == X_COLOUR) {
+                for (uint32_t i = 0; i < n; ++i)
+                    c1Colour(row, (int)(msg[1 + 2 * i] & 0x3ffu),
+                             (int)(msg[1 + 2 * i] >> 16 & 255u),
+                             msg[2 + 2 * i]);
+                length = 1 + 2 * n;
+            } else if (kind == X_MODE) {
+                c1_aga_mode = msg[1];
+                length = 2;
+            } else {
+                length = 1;   // unknown kind (cannot happen)
+            }
+            break;
+        }
+        case MSG_PALETTE:
+            c1Palette(msg[1], &msg[2]);
+            length = 2 + (header >> 23);
+            break;
+        case MSG_COLOUR: {
+            const uint32_t n = header >> 23;
+            for (uint32_t i = 1; i <= n; ++i) {
+                const uint32_t w = msg[i];
+                c1Colour(row, (int)(w >> 17 & 0x3ffu), (int)(w >> 12 & 31u),
+                         (uint16_t)(w & 0xfffu));
+            }
+            length = 1 + n;
+            break;
+        }
+        case MSG_BEGIN:
+            c1Begin(msg[1], msg[2], msg[3]);
+            osd_meter_frame(header >> 23);
+            length = 4;
+            break;
+        case MSG_ROW_SAME:
+            c1RowSame(row);
+            length = 1;
+            break;
+        case MSG_SPRITE:
+            c1Sprite(row, x - SPRITE_X_BIAS, header >> 23, msg[1], msg[2]);
+            length = ((header >> 28) & 1u) ? 3 : 2;
+            break;
+        case MSG_END:
+            c1End(msg[1]);
+            length = 2;
+            break;
+        case MSG_ROW_END:
+            c1RowEnd(row);
+            length = 1;
+            break;
+        case MSG_AUDIO: {
+            // frank-amiga: Paula's line record (omega/Audio.h), mixed
+            // here (omega/AudioMix.c) into the I2S output.
+            const uint32_t n = header >> 23;
+            denise_audio_lines++;
+            if (n <= AUDIO_LINE_MAX_WORDS) {
+                uint32_t words[AUDIO_LINE_MAX_WORDS];
+                uint32_t s = ringSlot(tail);
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (++s == RING_WORDS) s = 0;
+                    words[i] = ring[s];
+                }
+                if (words[0] & AUDIO_LINE_LONG) denise_audio_long++;
+                audioMixLine(words, (int)n);
+            }
+            length = 1 + n;
+            break;
+        }
+        default:
+            // frank-amiga: a corrupt stream (lost link data). Drop
+            // everything queued; stream.c resynchronises at a frame.
+            denise_stream_corrupt(header);
+            head = __atomic_load_n(&ring_head, __ATOMIC_ACQUIRE);
+            tail = head;
+            __atomic_store_n(&ring_tail, tail, __ATOMIC_RELEASE);
+            c1_image = NULL;
+            continue;
+        }
+#ifdef DENISE_MSG_STATS
+        denise_msg_words[type] += length;
+#endif
+        tail = ringAdvance(tail, length);
+        __atomic_store_n(&ring_tail, tail, __ATOMIC_RELEASE);
+    }
+    return tail;
+}
+
 void C1_FUNC(hostCore1Loop)(void) {
     uint32_t tail = ring_tail;
     for (;;) {
@@ -806,150 +1102,16 @@ void C1_FUNC(hostCore1Loop)(void) {
             AUDIO_SERVICE();   // HDMI audio stretching between messages
             __wfe();
         }
-        unsigned since_audio = 0;
-        while (tail != head) {
-            if (++since_audio == 32u) {   // keep the audio output ring fed
-                since_audio = 0;
-                AUDIO_SERVICE();
-            }
-            // Messages are read in place; only one that may wrap around
-            // the end of the ring is first copied out (MSG_MAX_WORDS: the
-            // longest).
-            uint32_t slot = ringSlot(tail);
-            const uint32_t *msg = &ring[slot];
-            uint32_t wrapped[MSG_MAX_WORDS];
-            if (slot + MSG_MAX_WORDS > RING_WORDS) {
-                for (uint32_t i = 0; i < MSG_MAX_WORDS; ++i) {
-                    wrapped[i] = ring[slot];
-                    if (++slot == RING_WORDS)
-                        slot = 0;
-                }
-                msg = wrapped;
-            }
-            const uint32_t header = msg[0];
-            const int type = (int)(header & 0xfu);
-            const int row = (int)((header >> 4) & 0x1ffu);
-            const int x = (int)((header >> 13) & 0x3ffu);
-            uint32_t length;
-#ifdef DENISE_MSG_STATS
-            denise_msg_count[type]++;
-#endif
-            switch (type) {
-            case MSG_CLIP: {
-                // The row's window in raster columns, mapped as c1Place()
-                // maps blocks (rotated rows send none). A DPF row still in
-                // its buffer is written first, with its own window.
-                dpfFlush();
-                c1_clip_y = -1;
-                if (!(row % c1_step)) {
-                    const int x0 = (int16_t)(msg[1] & 0xffffu);
-                    const int x1 = (int16_t)(msg[1] >> 16);
-                    const int off = c1_narrow ? HOST_FETCH_LEAD : c1_rotation;
-                    c1_clip_y = c1_first_row + row / c1_step;
-                    c1_clip_x0 = x0 - off;
-                    c1_clip_x1 = x1 - off;
-                }
-                length = 2;
-                break;
-            }
-            case MSG_DPF: {
-                const uint32_t st = header >> 23;
-                dpfFlush();
-                c1_dpf_delta = 2 * ((int)((st & 31u) ^ 16u) - 16);
-                c1_pf2pri = (st >> 5) & 1u;
-                c1_spf = (st >> 6) & 1u;
-                length = 1;
-                break;
-            }
-            case MSG_HIRES: {
-                const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
-                c1_dpf_block = (header & MSG_RUN_DPF) != 0;
-                for (int i = 0; i < count; ++i)
-                    c1Hires(row, x + 16 * i, msg[1 + 2 * i], msg[2 + 2 * i]);
-                length = 1 + 2 * (uint32_t)count;
-                break;
-            }
-            case MSG_LORES: {
-                const int count = (int)(header >> MSG_RUN_SHIFT & 0xfu) + 1;
-                c1_dpf_block = (header & MSG_RUN_DPF) != 0;
-                const bool ham = (header >> 23) & 1u;
-                for (int i = 0; i < count; ++i)
-                    c1Lores(row, x + 32 * i, msg[1 + 3 * i], msg[2 + 3 * i],
-                            msg[3 + 3 * i], ham);
-                length = 1 + 3 * (uint32_t)count;
-                break;
-            }
-            case MSG_PALETTE:
-                c1Palette(msg[1], &msg[2]);
-                length = 2 + (header >> 23);
-                break;
-            case MSG_COLOUR: {
-                const uint32_t n = header >> 23;
-                for (uint32_t i = 1; i <= n; ++i) {
-                    const uint32_t w = msg[i];
-                    c1Colour(row, (int)(w >> 17 & 0x3ffu), (int)(w >> 12 & 31u),
-                             (uint16_t)(w & 0xfffu));
-                }
-                length = 1 + n;
-                break;
-            }
-            case MSG_BEGIN:
-                c1Begin(msg[1], msg[2], msg[3]);
-                osd_meter_frame(header >> 23);
-                length = 4;
-                break;
-            case MSG_ROW_SAME:
-                c1RowSame(row);
-                length = 1;
-                break;
-            case MSG_SPRITE:
-                c1Sprite(row, x - SPRITE_X_BIAS, header >> 23, msg[1], msg[2]);
-                length = ((header >> 28) & 1u) ? 3 : 2;
-                break;
-            case MSG_END:
-                c1End((uint16_t)msg[1]);
-                length = 2;
-                break;
-            case MSG_ROW_END:
-                c1RowEnd(row);
-                length = 1;
-                break;
-            case MSG_AUDIO: {
-                // frank-amiga: Paula's line record (omega/Audio.h), mixed
-                // here (omega/AudioMix.c) into the I2S output.
-                const uint32_t n = header >> 23;
-                denise_audio_lines++;
-                if (n <= AUDIO_LINE_MAX_WORDS) {
-                    uint32_t words[AUDIO_LINE_MAX_WORDS];
-                    uint32_t s = ringSlot(tail);
-                    for (uint32_t i = 0; i < n; ++i) {
-                        if (++s == RING_WORDS) s = 0;
-                        words[i] = ring[s];
-                    }
-                    if (words[0] & AUDIO_LINE_LONG) denise_audio_long++;
-                    audioMixLine(words, (int)n);
-                }
-                length = 1 + n;
-                break;
-            }
-            default:
-                // frank-amiga: a corrupt stream (lost link data). Drop
-                // everything queued; stream.c resynchronises at a frame.
-                denise_stream_corrupt(header);
-                head = __atomic_load_n(&ring_head, __ATOMIC_ACQUIRE);
-                tail = head;
-                __atomic_store_n(&ring_tail, tail, __ATOMIC_RELEASE);
-                c1_image = NULL;
-                continue;
-            }
-#ifdef DENISE_MSG_STATS
-            denise_msg_words[type] += length;
-#endif
-            tail = ringAdvance(tail, length);
-            __atomic_store_n(&ring_tail, tail, __ATOMIC_RELEASE);
-        }
+        tail = c1Drain(tail, head);
     }
 }
+
+#ifdef FRANK_NATIVE_BOARD
+// frank-amiga native: renders everything queued, then returns.
+void denise_c1_poll(void) {
+    c1Drain(ring_tail, __atomic_load_n(&ring_head, __ATOMIC_ACQUIRE));
+}
+#endif
 
 void denise_c1_init(void) {
     hostInitPlanarTables();

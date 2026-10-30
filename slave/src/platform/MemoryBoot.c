@@ -8,6 +8,7 @@
 #include "../parallel.h"
 #endif
 #include "../omega/Expansion.h"
+#include "../omega/Machine.h"
 #if OMEGA_RTG
 #include "../omega/Picasso2.h"
 #endif
@@ -211,7 +212,9 @@ void memory_init(void) {
     }
 
     memory_map_pages();
-    expansionFastRamSize = BOARD_MAP_FAST_RAM_SIZE;
+    // frank-amiga: an A1200 gets 2 MB of Fast RAM (as a trapdoor card would
+    // give it); an A500 has its slow RAM in that PSRAM instead.
+    expansionFastRamSize = omegaAga ? BOARD_MAP_FAST_RAM_SIZE : 0u;
 #if OMEGA_RTG
     // The card is offered to autoconfig only for KickSmash banks with
     // "rtg <n> on" (main.c, load_bank_from_sd()).

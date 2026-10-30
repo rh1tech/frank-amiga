@@ -72,7 +72,8 @@ enum {
     EV_PAD,         // the rest of the buffer is unused
     EV_LORES,       // + 3 words: planes 1/2, 3/4, 5/6; row, x, flags
     EV_HIRES,       // + 2 words: planes 1/2, 3/4; row, x, flags
-    EV_COLOUR,      // + 1 word: 0x0RGB; register, row, column, flags
+    EV_COLOUR,      // + 1 word: 0x0RGB (AGA 0xRRGGBB); register (bits 4..11),
+                    // line (12..20), colour clock (21..28)
     EV_SPRITE,      // + 3 words: the sprite message
     EV_ROW_END,     // row + 1 (bits 4..15), drawn (bit 16)
     EV_AUDIO,       // + count words (bits 4..): Paula's line record
@@ -81,6 +82,9 @@ enum {
     EV_RESTORED,    // a savestate was loaded
     EV_LAYOUT,      // first raster column reference (bits 4..15), HAM (bit 16)
     EV_CLIP,        // + 1 word: x0 | x1 << 16 (raster columns); row (bits 4..12)
+    // frank-amiga AGA:
+    EV_AGA,         // + 4 words: planes 1/2, 3/4, 5/6, 7/8; row, x, flags
+    EV_AGA_MODE,    // + 1 word: the Lisa mode of the blocks that follow (X_MODE)
 };
 #define EV_HAM (1u << 23)
 #define EV_DPF (1u << 24)
@@ -225,7 +229,10 @@ static int colour_queue_row;
 
 static void __attribute__((noinline)) colourQueueSend(void) {
     runFlush();
-    colour_queue[0] = MSG_HEADER(MSG_COLOUR, colour_queue_row, 0, colour_queued);
+    // AGA: X_COLOUR, two words a change.
+    colour_queue[0] = omegaAga
+        ? MSG_X_HEADER(X_COLOUR, colour_queue_row, colour_queued / 2)
+        : MSG_HEADER(MSG_COLOUR, colour_queue_row, 0, colour_queued);
     ringPush(colour_queue, 1u + colour_queued);
     colour_queued = 0;
 }
@@ -255,7 +262,8 @@ static inline uint32_t *runAppend(uint32_t header, int x, int width,
                                   uint32_t words) {
     if (host_run.words && (x != host_run.next_x ||
                       (host_run.msg[0] & MSG_RUN_KEY_MASK) != header ||
-                      (host_run.msg[0] & MSG_RUN_COUNT_MASK) == MSG_RUN_COUNT_MASK))
+                      (host_run.msg[0] & MSG_RUN_COUNT_MASK) == MSG_RUN_COUNT_MASK ||
+                      host_run.words + words > MSG_MAX_WORDS))
         runFlush();
     if (host_run.words)
         host_run.msg[0] += 1u << MSG_RUN_SHIFT;
@@ -279,38 +287,75 @@ static inline uint32_t argbToOcs(uint32_t argb) {
 // as `colour`. core1_palette is core 1's palette as of the messages sent;
 // invalid at each frame, so a frame core 1 resynchronised at starts with
 // the whole palette.
-static uint16_t core1_palette[32];
+// frank-amiga AGA: 256 registers of 0xRRGGBB (X_PALETTE); OCS: 32 of 0x0RGB
+// (MSG_PALETTE).
+#define COLOUR_REGS 256
+static uint32_t core1_palette[COLOUR_REGS];
 static bool core1_palette_valid;
 // The colour registers as of the records processed (core 1), their
 // generation (+2 per write, as internal.paletteGeneration) and the
-// registers written since the last palette comparison.
-static uint16_t c1_colour[32];
+// registers written since the last palette comparison (a bit each).
+static uint32_t c1_colour[COLOUR_REGS];
 static uint32_t c1_generation;
-static uint32_t c1_changed;
+static uint32_t c1_changed[COLOUR_REGS / 32];
+
+static FRANK_COLD void hostDirectSendPaletteAga(int except, uint32_t colour) {
+    uint32_t msg[1 + MSG_MAX_WORDS - 1];
+    uint32_t n = 0;
+    for (int w = 0; w < COLOUR_REGS / 32; ++w) {
+        uint32_t check = core1_palette_valid ? c1_changed[w] : ~0u;
+        if (except >= 0 && except / 32 == w)
+            check |= 1u << (except & 31);
+        c1_changed[w] = 0;
+        while (check) {
+            const int i = 32 * w + __builtin_ctz(check);
+            check &= check - 1u;
+            const uint32_t c = i == except ? colour : c1_colour[i];
+            if (core1_palette_valid && c == core1_palette[i])
+                continue;
+            core1_palette[i] = c;
+            msg[1 + n++] = (uint32_t)i << 24 | c;
+            if (n == MSG_MAX_WORDS - 1) {
+                msg[0] = MSG_X_HEADER(X_PALETTE, 0, n);
+                ringPush(msg, 1 + n);
+                n = 0;
+            }
+        }
+    }
+    core1_palette_valid = true;
+    if (n) {
+        msg[0] = MSG_X_HEADER(X_PALETTE, 0, n);
+        ringPush(msg, 1 + n);
+    }
+}
 
 static void __attribute__((noinline)) hostDirectSendPaletteWith(
-    int except, uint16_t colour) {
+    int except, uint32_t colour) {
     colourQueueFlush();
     host_run.palette_sent = c1_generation;
     row_colours_changed = true;
     runFlush(); // the blocks before the change use the old palette
+    if (omegaAga) {
+        hostDirectSendPaletteAga(except, colour);
+        return;
+    }
     uint32_t msg[2 + 16];
     uint32_t mask = 0, n = 0;
     // Only registers written since the last comparison can differ.
-    uint32_t check = core1_palette_valid ? c1_changed : ~0u;
+    uint32_t check = core1_palette_valid ? c1_changed[0] : ~0u;
     if (except >= 0)
         check |= 1u << except;
-    c1_changed = 0;
+    c1_changed[0] = 0;
     while (check) {
         const int i = __builtin_ctz(check);
         check &= check - 1u;
-        const uint16_t c = i == except ? colour : c1_colour[i];
+        const uint32_t c = i == except ? colour : c1_colour[i];
         if (core1_palette_valid && c == core1_palette[i])
             continue;
         core1_palette[i] = c;
         mask |= 1u << i;
         if (n & 1)
-            msg[2 + n / 2] |= (uint32_t)c << 16;
+            msg[2 + n / 2] |= c << 16;
         else
             msg[2 + n / 2] = c;
         n++;
@@ -394,7 +439,8 @@ static void hostDirectBegin(const frame_regs_t *fr) {
         MSG_HEADER(MSG_BEGIN, 0, 0,
                    host_emu_tenths_ms < 511u ? host_emu_tenths_ms : 511u),
         (uint16_t)first_row | (uint32_t)step << 16 | (uint32_t)narrow << 24 |
-            lace << 25 | (uint32_t)(fr->lof & 1u) << 26,
+            lace << 25 | (uint32_t)(fr->lof & 1u) << 26 |
+            (uint32_t)(omegaAga != 0) << 27,
         (uint32_t)rotation | (uint32_t)height << 16,
         ++direct_frame_no,
     };
@@ -420,12 +466,12 @@ static void hostDirectBegin(const frame_regs_t *fr) {
 // Core 1: colour register `reg` set to `value`; `in_image`: the write is
 // inside the image's columns, at raster column x of image row `row`; ham:
 // the line is HAM.
-static void c1ColourWrite(int reg, uint16_t value, int in_image, int row,
+static void c1ColourWrite(int reg, uint32_t value, int in_image, int row,
                           int x, int ham) {
-    const uint16_t old = c1_colour[reg];
+    const uint32_t old = c1_colour[reg];
     c1_colour[reg] = value;
     c1_generation += 2;
-    c1_changed |= 1u << reg;
+    c1_changed[reg >> 5] |= 1u << (reg & 31);
     if (!direct_frame || !in_image)
         return;
     // Earlier changes still pending go first, with this register as it
@@ -435,11 +481,16 @@ static void c1ColourWrite(int reg, uint16_t value, int in_image, int row,
     host_run.palette_sent = c1_generation;
     row_colours_changed = true;
     core1_palette[reg] = value;
-    if (colour_queued && (row != colour_queue_row || colour_queued == COLOUR_QUEUE_MAX))
+    if (colour_queued && (row != colour_queue_row || colour_queued + 2 > COLOUR_QUEUE_MAX))
         colourQueueSend();
     if (!colour_queued)
         colour_queue_row = row;
-    colour_queue[1 + colour_queued++] = MSG_COLOUR_WORD(x, reg, value);
+    if (omegaAga) {
+        colour_queue[1 + colour_queued++] = (uint32_t)x | (uint32_t)reg << 16;
+        colour_queue[1 + colour_queued++] = value;
+    } else {
+        colour_queue[1 + colour_queued++] = MSG_COLOUR_WORD(x, reg, value);
+    }
     // HAM rows send at once: their pixels take the palette as the blocks
     // arrive.
     if (ham)
@@ -549,6 +600,39 @@ static void c1LoresBlock(int row, int x, uint16_t p1, uint16_t p2, uint16_t p3,
     hostRowMix3(planes[0], planes[1], planes[2]);
 }
 
+// frank-amiga AGA: blocks of up to 8 planes at the Lisa mode last set
+// (EV_AGA_MODE); the mode goes to the master before a row's first block and
+// whenever it changes (in the row's messages: a row taken back for
+// MSG_ROW_SAME takes it too).
+static uint32_t c1_aga_mode;
+static int aga_mode_row = -1;
+static uint32_t aga_mode_sent = ~0u;
+
+static void c1AgaBlock(int row, int x, const uint32_t *planes, uint32_t ev) {
+    hostDirectSyncPalette();
+    const uint32_t mode = c1_aga_mode;
+    if (row != aga_mode_row || mode != aga_mode_sent) {
+        aga_mode_row = row;
+        aga_mode_sent = mode;
+        colourQueueFlush();
+        runFlush();
+        const uint32_t msg[2] = { MSG_X_HEADER(X_MODE, row, 0), mode };
+        hostRowMix2(msg[0], msg[1]);
+        ringPush(msg, 2);
+    }
+    const bool ham = (mode & X_MODE_HAM) != 0;
+    const uint32_t dpf = ham ? 0 : dpfBlockFlag(row, ev);
+    const uint32_t words = (X_MODE_PLANES(mode) + 1u) / 2u;
+    const int width = 32 >> X_MODE_RES(mode);
+    const uint32_t n = words ? words : 1u;
+    uint32_t *out = runAppend(MSG_HEADER(MSG_AGA, row, 0, ham ? 1 : 0) | dpf |
+                              MSG_AGA_WORDS_BITS(n), x, width, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        out[i] = planes[i];
+        host_row_hash = hostMix(host_row_hash, out[i]);
+    }
+}
+
 // Core 1: the row's horizontal display window (hostDirectClip()), inside
 // the row's messages so a row taken back for MSG_ROW_SAME takes it too.
 static void c1Clip(int row, uint32_t x01) {
@@ -569,13 +653,16 @@ static void c1Sprite(const uint32_t *msg) {
     ringPush(msg, attached ? 3u : 2u);
 }
 
-static void hostDirectFinish(void) {
+// border_blank: AGA BPLCON3 BRDRBLNK (with ECSENA) at the frame's end: the
+// border is black, not COLOR00.
+static void hostDirectFinish(bool border_blank) {
     colourQueueFlush();
     hostDirectSyncPalette();
     runFlush();
     const uint32_t msg[2] = {
         MSG_HEADER(MSG_END, 0, 0, 0),
-        c1_colour[0],
+        // 0x0RGB, AGA 0xRRGGBB and bit 24 for BRDRBLNK
+        c1_colour[0] | (border_blank ? 1u << 24 : 0u),
     };
     ringPush(msg, count_of(msg));
     ringPublish();
@@ -682,6 +769,7 @@ static void c1Restored(void) {
     core1_palette_valid = false;
     dpf_row = -1;
     dpf_state = ~0u;
+    aga_mode_row = -1;
 }
 
 void hostAmigaKey(uint8_t code, int released) {
@@ -705,10 +793,13 @@ void toggleLEDs(void) {}
 // ── Event queue: core 0 -> core 1 (frank-amiga) ───────────────────────────
 // Records of 1..4+ words, the type in the low 4 bits of the first. A record
 // never wraps: the tail of the buffer is skipped with EV_PAD.
-#define EVQ_WORDS 16384u   // 64 KB
+#define EVQ_WORDS 12288u   // 48 KB (frank-amiga: SRAM went to AGA)
 static uint32_t evq[EVQ_WORDS];
 static volatile uint32_t evq_head, evq_tail;   // free running word positions
 static uint32_t evq_tail_seen;                 // core 0's copy of evq_tail
+#ifdef FRANK_NATIVE_BOARD
+void native_board_pump(void);                  // native/board_native.c
+#endif
 volatile uint32_t host_evq_waits;              // core 0 found it full
 volatile uint32_t host_evq_wait_us;            // ... and waited this long
 
@@ -729,6 +820,9 @@ static inline uint32_t *evqReserve(uint32_t n) {
             // The CPU's core writing a register: it is the consumer too.
             if (par_running && get_core_num() == 1u)
                 pump_service();
+#endif
+#ifdef FRANK_NATIVE_BOARD
+            native_board_pump();   // one thread: drain it here
 #endif
             evq_tail_seen = __atomic_load_n(&evq_tail, __ATOMIC_ACQUIRE);
         } while (evqRoom(head) < need);
@@ -783,6 +877,25 @@ void hostDirectLores(int row, int x, uint16_t p1, uint16_t p2, uint16_t p3,
     evqCommit(4);
 }
 
+// frank-amiga AGA: a block of 8 planes (bit 15 leftmost), at the Lisa mode
+// last given to hostDirectAgaMode().
+void hostDirectAga(int row, int x, const uint16_t *p) {
+    uint32_t *e = evqReserve(5);
+    e[0] = EV_AGA | (uint32_t)row << 4 | (uint32_t)x << 13 | evBlockFlags();
+    e[1] = p[0] | (uint32_t)p[1] << 16;
+    e[2] = p[2] | (uint32_t)p[3] << 16;
+    e[3] = p[4] | (uint32_t)p[5] << 16;
+    e[4] = p[6] | (uint32_t)p[7] << 16;
+    evqCommit(5);
+}
+
+void hostDirectAgaMode(uint32_t mode) {
+    uint32_t *e = evqReserve(2);
+    e[0] = EV_AGA_MODE;
+    e[1] = mode;
+    evqCommit(2);
+}
+
 void hostDirectClip(int row, int x0, int x1) {
     if (row < 0 || row > 0x1ff)
         return;
@@ -797,12 +910,12 @@ void hostDirectClip(int row, int x0, int x1) {
 // Every colour register write (Chipset.c setColour()), so core 1's copy
 // stays complete, with its beam position: core 1 works out where it lands
 // (c1ColourAt()).
-void hostDirectColour(int reg, uint16_t old, uint16_t value) {
+void hostDirectColour(int reg, uint32_t old, uint32_t value) {
     (void)old;
     uint32_t *e = evqReserve(2);
-    e[0] = EV_COLOUR | (uint32_t)reg << 4 | (uint32_t)internal.vPos << 9 |
-           (uint32_t)internal.hPos << 18;
-    e[1] = value & 0xfffu;
+    e[0] = EV_COLOUR | (uint32_t)reg << 4 | (uint32_t)internal.vPos << 12 |
+           (uint32_t)internal.hPos << 21;
+    e[1] = value;
     evqCommit(2);
 }
 
@@ -826,8 +939,12 @@ void hostDirectSprite(int row, int x, int colour_base, int attached,
         return;
     uint32_t *e = evqReserve(4);
     e[0] = EV_SPRITE;
+    // AGA: the base / 4 in bits 0-4 and 7 (HostRing.h MSG_SPRITE_AGA_BASE).
+    const uint32_t base = omegaAga
+        ? ((uint32_t)colour_base >> 2 & 31u) | ((uint32_t)colour_base >> 7 & 1u) << 7
+        : (uint32_t)colour_base;
     e[1] = MSG_HEADER(MSG_SPRITE, row, field,
-                      (uint32_t)colour_base | (uint32_t)(attached != 0) << 5 |
+                      base | (uint32_t)(attached != 0) << 5 |
                       (uint32_t)(behind != 0) << 6);
     e[2] = a | (uint32_t)b << 16;
     e[3] = c | (uint32_t)d << 16;
@@ -859,7 +976,9 @@ static void evFrame(uint32_t type) {
     uint32_t *e = evqReserve(3);
     e[0] = type;
     e[1] = chipset.ddfstrt | (uint32_t)chipset.ddfstop << 16;
-    e[2] = chipset.bplcon0 | (uint32_t)(internal.LOF & 1u) << 16;
+    e[2] = chipset.bplcon0 | (uint32_t)(internal.LOF & 1u) << 16 |
+           (uint32_t)(omegaAga && (chipset.bplcon0 & 1u) &&
+                      (chipset.bplcon3 & 0x20u)) << 17;
     evqCommit(3);
 }
 
@@ -867,10 +986,10 @@ static void evFrame(uint32_t type) {
 // picture of it is stale. The colour registers go again, then every row is
 // resent (as for a new layout), with the palette and the DPF state.
 FRANK_COLD void host_state_restored(void) {
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < (omegaAga ? 256 : 32); ++i) {
         uint32_t *e = evqReserve(2);
         e[0] = EV_COLOUR | (uint32_t)i << 4;
-        e[1] = (&chipset.color00)[i] & 0xfffu;
+        e[1] = omegaAga ? internal.agaPalette[i] : (&chipset.color00)[i] & 0xfffu;
         evqCommit(2);
     }
     uint32_t *e = evqReserve(1);
@@ -950,19 +1069,27 @@ static bool host_events_drain_locked(uint32_t budget) {
             // border lines too). As dmaBeamColumn(): a colour write shows
             // one colour clock (4 columns) before the bitplane pixel
             // reference.
-            const int row = (int)(h >> 9 & 0x1ffu) - OMEGA_DIRECT_FIRST_LINE;
-            int x = 2 * (2 * (int)(h >> 18 & 0xffu) - c1_layout_first) - 4;
+            const int row = (int)(h >> 12 & 0x1ffu) - OMEGA_DIRECT_FIRST_LINE;
+            int x = 2 * (2 * (int)(h >> 21 & 0xffu) - c1_layout_first) - 4;
             const int in_image = row >= 0 && row < OMEGA_DIRECT_ROWS &&
                                  x > 0 && x < HOST_RASTER_W;
             if (x > 0x3ff)
                 x = 0x3ff;
-            c1ColourWrite((int)(h >> 4 & 31u), (uint16_t)e[1], in_image,
+            c1ColourWrite((int)(h >> 4 & 255u), e[1], in_image,
                           row, x, c1_layout_ham);
             n = 2;
             break;
         }
         case EV_CLIP:
             c1Clip((int)(h >> 4 & 0x1ffu), e[1]);
+            n = 2;
+            break;
+        case EV_AGA:
+            c1AgaBlock((int)(h >> 4 & 0x1ffu), (int)(h >> 13 & 0x3ffu), &e[1], h);
+            n = 5;
+            break;
+        case EV_AGA_MODE:
+            c1_aga_mode = e[1];
             n = 2;
             break;
         case EV_LAYOUT:
@@ -990,7 +1117,7 @@ static bool host_events_drain_locked(uint32_t budget) {
                 (uint16_t)e[2], (uint16_t)(e[2] >> 16),
             };
             if ((h & 15u) == EV_FRAME)
-                hostDirectFinish();
+                hostDirectFinish((e[2] >> 17) & 1u);
             frame_mark_push(ring_wr);
             hostDirectBegin(&fr);
             n = 3;
@@ -1031,4 +1158,6 @@ void hostDisplay(void) {
 }
 
 // The mixer (omega/AudioMix.c) runs on the master; Audio.c still resets it.
+#ifndef FRANK_NATIVE_BOARD   // native: the master's mixer is linked in
 void audioMixInit(void) {}
+#endif

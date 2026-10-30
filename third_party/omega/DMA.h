@@ -59,7 +59,16 @@ int parBeamRead(uint32_t *vposr, uint32_t *vhposr);
 #define DMA_CATCH_UP_REG(write, reg) do { \
         if (!parSkipSync((write), (reg))) { parSync(); if (write) parWrote(); } \
     } while (0)
+// frank-amiga: a CPU write to a colour register (word offset `reg`,
+// COLOR00..31) goes to the chipset's core with the CPU's slot instead of
+// waiting for it there (colour registers are write-only, so nothing the CPU
+// sees depends on when it lands); 0 if it must go the synced way (queue
+// full, not the CPU's core).
+int parColourDefer(unsigned reg, uint16_t value);
+#define DMA_COLOUR_DEFER(reg, value) \
+    ((reg) - 0xC0u < 32u && parColourDefer((reg), (uint16_t)(value)))
 #else
+#define DMA_COLOUR_DEFER(reg, value) 0
 #define DMA_CATCH_UP() do { if (dmaInCpu) dmaCatchUp(); } while (0)
 #define DMA_CATCH_UP_REG(write, reg) DMA_CATCH_UP()
 #endif

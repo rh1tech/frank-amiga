@@ -529,6 +529,14 @@ typedef struct{
     uint8_t palette332[64]; // same palette as RGB332 (3-3-2) for direct HDMI rendering
     uint32_t paletteGeneration; // bumped on every palette332 write
     int bitplaneMask;
+    // frank-amiga AGA (omegaAga): Lisa's 256 colour registers (0xRRGGBB),
+    // FMODE and BPLCON4.
+    uint32_t agaPalette[256];
+    uint16_t fmode;
+    uint16_t bplcon4;
+    // AGA wide sprites (FMODE SPR32/SPAGEM): DATA's and DATB's words after
+    // the first (the register's), per sprite.
+    uint16_t sprWide[8][2][3];
     
     int eClockCounter;  //aproximates a 700,000Hz timer
 
@@ -564,7 +572,8 @@ extern Internal_t internal;
 // demand on the board (only fallback renderers read it).
 extern volatile uint8_t paletteArgbDirty;
 void paletteArgbSync(void);
-// COLOR00..31 write (register n), as the COLORxx entry points.
+// COLOR00..31 write (register n), as the COLORxx entry points. On AGA it
+// sets colour register BPLCON3 BANK * 32 + n (LOCT: its low nibbles).
 void setColour(unsigned n, uint16_t value);
 extern uint8_t spriteArmed;  // bit n: sprite n armed (SPRxDATA written)
 

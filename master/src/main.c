@@ -44,7 +44,9 @@ static link_t link;
 static link_session_t sess;
 static uint8_t ctrl_tx[LINK_CTRL_BYTES] __attribute__((aligned(4)));
 static uint8_t ctrl_rx[LINK_CTRL_BYTES] __attribute__((aligned(4)));
-static uint32_t soak_buf[SOAK_MAX_BYTES / 4];
+/* The link soak test's buffer, in PSRAM past the frame records (SRAM is
+ * needed for the AGA scanout state). */
+static uint32_t *const soak_buf = (uint32_t *)(0x11000000u + 0xC0000u);
 
 static bool slave_hello(void) {
     if (!link_m_send_ctrl(&sess, LINK_OP_HELLO, 0, 0, NULL, 0) ||
@@ -126,7 +128,7 @@ static void cmd_soak(int argc, char **argv) {
         moved += bytes;
         /* S -> M */
         seed = seed * 1664525u + 1013904223u;
-        memset(soak_buf, 0, bytes);
+        memset(soak_buf, 0, bytes);   /* (PSRAM) */
         t0 = time_us_64();
         ok = link_m_send_ctrl(&sess, LINK_OP_SOAK_S2M, bytes, seed, NULL, 0) &&
              link_m_recv_ctrl(&sess) &&
@@ -341,6 +343,17 @@ static void cmd_mem(int argc, char **argv) {
     if (media_boot()) wait_slave_and_stream(); else stream_start();
 }
 
+/* machine a500|a1200: the machine (saved to the ini), then cold-start. */
+static void cmd_machine(int argc, char **argv) {
+    if (argc < 2) {
+        printf("machine=%s\n", media_config.a1200 ? "a1200" : "a500");
+        return;
+    }
+    media_config.a1200 = !strcasecmp(argv[1], "a1200");
+    media_save_ini();
+    if (media_boot()) wait_slave_and_stream(); else stream_start();
+}
+
 /* joy <port 0|1> <bits: 1 up 2 down 4 left 8 right 16 fire 32 fire2> */
 static void cmd_joy(int argc, char **argv) {
     if (argc < 3) return;
@@ -500,6 +513,7 @@ static const console_cmd_t cmds[] = {
     { "vol",    cmd_vol,    "vol [0..256]: audio output volume" },
     { "osd",    cmd_osd,    "toggle the on-screen menu (F12)" },
     { "standard", cmd_standard, "standard [pal|ntsc]: the machine's video standard (saves, restarts)" },
+    { "machine",  cmd_machine,  "machine [a500|a1200]: A500 (OCS, 68000) or A1200 (AGA, 68EC020); saves, cold-starts" },
     { "floppy",   cmd_floppy,   "floppy [turbo|real]: disk speed, turbo or the drive's real one (saves)" },
     { "meter",  cmd_meter,  "meter [on|off]: performance meter (EMU ms per frame, FPS)" },
     { "fm",     cmd_fm,     "toggle the file manager (F11)" },
@@ -526,7 +540,7 @@ int main(void) {
            psram_bytes ? "OK" : "FAILED");
     frank_clocks_report();
     if (psram_bytes)
-        membench_run(soak_buf, sizeof soak_buf);
+        membench_run(denise_frames_scratch(), SOAK_MAX_BYTES);
 
     link_init(&link, LINK_PIO_MASTER, M_LINK_A_DATA_BASE, M_LINK_B_DATA_BASE,
               M_LINK_DB_OUT, M_LINK_DB_IN, M_LINK_FS, true);

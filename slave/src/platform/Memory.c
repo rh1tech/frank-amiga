@@ -382,6 +382,8 @@ void chipWriteWord(unsigned int address, unsigned int value) {
     // Custom chipset registers
     if (address > 0xDFEFFFu) {
         uint32_t off = (address & 0x1FFu) >> 1;
+        if (DMA_COLOUR_DEFER(off, value))
+            return;
         DMA_CATCH_UP_REG(1, off);
         // The registers repeat every 0x200 (only A1-A8 select one).
         debugChipAddress = off;
@@ -424,6 +426,15 @@ void chipWriteLong(unsigned int address, unsigned int value) {
     // Custom chipset registers
     if (address > 0xDFEFFFu) {
         uint32_t off = (address & 0x1FFu) >> 1;
+        // Two colour registers: both deferred (the second may only fail if
+        // the first did not, the queue being full: then both sync).
+        if (off - 0xC0u < 31u && DMA_COLOUR_DEFER(off, value >> 16)) {
+            if (!DMA_COLOUR_DEFER(off + 1u, value & 0xFFFFu)) {
+                DMA_CATCH_UP_REG(1, off + 1u);
+                putChipReg16[off + 1u]((uint16_t)value);
+            }
+            return;
+        }
         // Two registers: both must allow it (a long write to BLTDPTL also
         // writes BLTSIZE).
         DMA_CATCH_UP_REG(1, off | ((off + 1u) << 8));
