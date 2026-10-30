@@ -3215,11 +3215,12 @@ int blitterExecute(){
             //Immediate mode Blitter
 #ifdef FRANK_PROF
             {
-                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count;
+                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count, prof_blit_cyc_sum;
                 const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
                 blitter_execute(&chipset);
                 const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
                 if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
+                prof_blit_cyc_sum += c;
                 prof_blit_count++;
             }
 #else
@@ -3248,11 +3249,12 @@ int blitterExecute(){
             //Immediate mode Blitter
 #ifdef FRANK_PROF
             {
-                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count;
+                extern volatile uint32_t prof_blit_cyc_max, prof_blit_count, prof_blit_cyc_sum;
                 const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
                 blitter_execute(&chipset);
                 const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
                 if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
+                prof_blit_cyc_sum += c;
                 prof_blit_count++;
             }
 #else

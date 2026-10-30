@@ -455,7 +455,7 @@ static int floppyEnsureTrackCached(int drive) {
         cached_side[drive] == df[drive].side)
         return 1;
 #ifdef FRANK_PROF
-    extern volatile uint32_t prof_mfm_cyc_max, prof_mfm_count;
+    extern volatile uint32_t prof_mfm_cyc_max, prof_mfm_count, prof_mfm_cyc_sum;
     const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
 #endif
     if (!ADF2MFM_track_from_mem(drive_adf[drive], FLOPPY_ADF_SIZE,
@@ -466,6 +466,7 @@ static int floppyEnsureTrackCached(int drive) {
     {
         const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
         if (c > prof_mfm_cyc_max) prof_mfm_cyc_max = c;
+        prof_mfm_cyc_sum += c;
         prof_mfm_count++;
     }
 #endif

@@ -86,7 +86,7 @@ static inline uint8_t *chip_ptr(uint32_t a) { return &low16Meg[a & nativeChipMas
 // Once per frame: chip RAM addresses in use and their weights; moves hot
 // banks into SRAM now and then (MemoryBoot.c).
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n);
-extern uint32_t chip_bank_swaps, chip_bank_swap_us_max;
+extern uint32_t chip_bank_swaps, chip_bank_swap_us_max, chip_bank_swap_us_total;
 
 // Word i of chip RAM (byte address 2i), as an lvalue, host-endian as the
 // chipset code expects (it swaps bytes itself).

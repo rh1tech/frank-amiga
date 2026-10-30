@@ -246,9 +246,9 @@ volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
 #ifdef FRANK_PROF
-#define PROF_RING 128u
-volatile uint32_t prof_ring[PROF_RING][10], prof_ring_pos;
-extern volatile uint32_t prof_c0_dma;
+#define PROF_RING 96u
+volatile uint32_t prof_ring[PROF_RING][13], prof_ring_pos;
+extern volatile uint32_t prof_c0_dma, prof_mfm_cyc_sum, prof_blit_cyc_sum;
 #endif
 
 static void emu_time_frame(bool after_pace) {
@@ -279,6 +279,7 @@ static void emu_time_frame(bool after_pace) {
         r[0] = dt; r[1] = wait_cyc; r[2] = prof_c0_dma; r[3] = prof_c1_cpu;
         r[4] = prof_c1_lead; r[5] = prof_c1_pump; r[6] = prof_c1_sync;
         r[7] = prof_c1_instr; r[8] = chip_bank_swaps; r[9] = host_evq_wait_us;
+        r[10] = prof_mfm_cyc_sum; r[11] = prof_blit_cyc_sum; r[12] = chip_bank_swap_us_total;
     }
 #endif
     if (dt > 20000u) {
@@ -368,8 +369,8 @@ void host_frame_paced(void) {
 /* ── Emulation loop (upstream main.c) ── */
 #ifdef FRANK_PROF
 volatile uint32_t prof_c0_dma, prof_c0_wait_cpu;
-volatile uint32_t prof_mfm_cyc_max, prof_mfm_count;   /* Floppy.c track encodes */
-volatile uint32_t prof_blit_cyc_max, prof_blit_count; /* DMA.c computed blits */
+volatile uint32_t prof_mfm_cyc_max, prof_mfm_count, prof_mfm_cyc_sum;   /* Floppy.c track encodes */
+volatile uint32_t prof_blit_cyc_max, prof_blit_count, prof_blit_cyc_sum; /* DMA.c computed blits */
 #endif
 
 #define DWT_CYCCNT (*(volatile uint32_t *)0xE0001004u)

@@ -133,7 +133,7 @@ static void bank_swap(uint32_t slot, uint32_t page) {
  * Every BANK_PERIOD frames the hottest PSRAM page may replace an SRAM page. */
 #define BANK_PERIOD 16u
 static uint32_t bank_heat[CHIP_BANKS + FAST_RAM_BANKS];
-uint32_t chip_bank_swaps, chip_bank_swap_us_max;
+uint32_t chip_bank_swaps, chip_bank_swap_us_max, chip_bank_swap_us_total;
 
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
 #if CHIP_SRAM_BANKS
@@ -188,6 +188,7 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
             bank_swap(cool_slot, hot);
             const uint32_t us = timer_hw->timerawl - t0;
             if (us > chip_bank_swap_us_max) chip_bank_swap_us_max = us;
+            chip_bank_swap_us_total += us;
             chip_bank_swaps++;
             par_resume();
         }
