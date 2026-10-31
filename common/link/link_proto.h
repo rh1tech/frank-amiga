@@ -89,7 +89,29 @@ enum {
      * to only read; the ack's arg0 = the byte there afterwards. Done
      * between the CPU's instructions (a game's variables, for testing). */
     LINK_OP_POKE         = 0x0088,
+    /* Savestates through the master (its SD card; an A1200's 4 MB do not
+     * fit the slave's PSRAM): STATE arg0 = 2 freezes the machine at the
+     * next frame end, 3 resumes it, 4 resumes it after its state was
+     * written back. While frozen:
+     *   STATEINFO  the ack's payload: link_state_info_t
+     *   STATEREAD  arg0 = region << 28 | offset, arg1 = bytes (<=
+     *              LINK_UPLOAD_CHUNK, multiple of 4, within one 64 KB
+     *              bank); ack (arg0 = ok), then the bytes as a bulk
+     *   STATEWRITE the same, the bytes as a bulk from the master first */
+    LINK_OP_STATEINFO    = 0x008A,
+    LINK_OP_STATEREAD    = 0x008C,
+    LINK_OP_STATEWRITE   = 0x008E,
 };
+enum { LINK_STATE_DATA, LINK_STATE_BSS, LINK_STATE_CHIP, LINK_STATE_SLOW,
+       LINK_STATE_FAST, LINK_STATE_REGIONS };
+typedef struct {
+    uint32_t magic;         /* LINK_STATE_MAGIC */
+    uint32_t frozen;        /* the machine is stopped for the transfer */
+    uint32_t frame;
+    uint32_t data_start, bss_start;   /* the firmware's layout */
+    uint32_t len[LINK_STATE_REGIONS]; /* bytes of each region */
+} link_state_info_t;
+#define LINK_STATE_MAGIC 0x41535632u  /* "ASV2" */
 #define LINK_POKE_READ 0x100u
 #define LINK_HDF_BLOCK 4096u
 #define LINK_DISK_TRACKS 160u

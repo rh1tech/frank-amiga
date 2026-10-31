@@ -25,6 +25,8 @@
 #include "board_config.h"
 #include "host_link.h"
 #include "Memory.h"
+#include "link_proto.h"
+#include "hardware/sync.h"
 
 extern uint8_t __emu_data_start__[], __emu_data_end__[];
 extern uint8_t __emu_bss_start__[], __emu_bss_end__[];
@@ -42,11 +44,73 @@ typedef struct {
     uint32_t frame;
 } state_hdr_t;
 
-static volatile int req = -1;          /* 0 save, 1 load, -1 none */
+static volatile int req = -1;          /* 0 save, 1 load, 2 freeze, -1 none */
+/* Frozen for the master (savestate_freeze()): core 0 waits at a frame end,
+ * the CPU parked between instructions, until thawed (1, or 2 after a
+ * restore). Outside the emulator's ranges: a restore leaves them alone. */
+static volatile int frozen, thaw;
 
 void savestate_request(int load, int slot) {
     (void)slot;
     req = load ? 1 : 0;
+}
+
+#ifdef FRANK_PARALLEL
+#include "parallel.h"
+#endif
+
+/* Core 1 (a link op, between the CPU's steps). The CPU stops between two
+ * instructions (par_stop_between); core 0 freezes once it has caught up
+ * with it (savestate_core0_poll()), mid-frame if need be: at a frame end
+ * an A1200's CPU is mostly inside an instruction, waiting for the chipset. */
+void savestate_freeze(void) {
+    thaw = 0;
+    req = 2;
+#ifdef FRANK_PARALLEL
+    par_stop_between = 1;
+#endif
+}
+void savestate_thaw(bool restored) { thaw = restored ? 2 : 1; }
+
+#if OMEGA_FAST_RAM
+extern uint32_t fast_ram_size;
+#endif
+
+void savestate_info(link_state_info_t *i) {
+    memset(i, 0, sizeof *i);
+    i->magic = LINK_STATE_MAGIC;
+    i->frozen = frozen;
+    i->frame = host_frames_emulated;
+    i->data_start = (uint32_t)(uintptr_t)__emu_data_start__;
+    i->bss_start = (uint32_t)(uintptr_t)__emu_bss_start__;
+    i->len[LINK_STATE_DATA] = (uint32_t)(__emu_data_end__ - __emu_data_start__);
+    i->len[LINK_STATE_BSS] = (uint32_t)(__emu_bss_end__ - __emu_bss_start__);
+    i->len[LINK_STATE_CHIP] = chip_ram_size;
+    i->len[LINK_STATE_SLOW] = slow_ram_size;
+#if OMEGA_FAST_RAM
+    i->len[LINK_STATE_FAST] = fast_ram_size < FAST_RAM_BYTES ? fast_ram_size : FAST_RAM_BYTES;
+#endif
+}
+
+/* Where `n` bytes of a region start (NULL: outside it, or across a bank).
+ * RAM goes through the bank pointers, which the state's own ranges hold:
+ * written back first, they place the RAM written after them. */
+uint8_t *savestate_region(uint32_t region, uint32_t off, uint32_t n) {
+    link_state_info_t i;
+    savestate_info(&i);
+    if (!frozen || region >= LINK_STATE_REGIONS || off + n > i.len[region] || off + n < off)
+        return NULL;
+    const uint32_t bank = 1u << CHIP_BANK_SHIFT;
+    if (region >= LINK_STATE_CHIP && region != LINK_STATE_SLOW &&
+        (off & (bank - 1u)) + n > bank)
+        return NULL;
+    switch (region) {
+    case LINK_STATE_DATA: return __emu_data_start__ + off;
+    case LINK_STATE_BSS:  return __emu_bss_start__ + off;
+    case LINK_STATE_CHIP: return chip_bank[off >> CHIP_BANK_SHIFT] + (off & (bank - 1u));
+    case LINK_STATE_SLOW: return slow_ram + off;
+    default:              return fast_bank[off >> CHIP_BANK_SHIFT] + (off & (bank - 1u));
+    }
 }
 
 static state_hdr_t layout(void) {
@@ -106,11 +170,41 @@ static void load(void) {
     printf("state: loaded (saved at frame %lu)\n", (unsigned long)h.frame);
 }
 
-bool savestate_requested(void) { return req >= 0; }
+bool savestate_requested(void) { return req == 0 || req == 1; }
+
+static void freeze_until_thawed(void) {
+    frozen = 1;
+    __dmb();
+    while (!thaw)
+        tight_loop_contents();
+    frozen = 0;
+    if (thaw == 2) {
+        host_state_restored();
+        extern void floppyStateRestored(void);
+        floppyStateRestored();
+        printf("state: restored from the master\n");
+    }
+}
+
+void savestate_core0_poll(void) {
+#ifdef FRANK_PARALLEL
+    if (req != 2 || par_cpu_parked != 1)
+        return;
+    req = -1;
+    freeze_until_thawed();
+    par_resume();           /* shortcuts off until the chipset publishes */
+    par_stop_between = 0;
+#else
+    if (req != 2)
+        return;
+    req = -1;
+    freeze_until_thawed();
+#endif
+}
 
 void savestate_core0_frame(void) {
     const int r = req;
-    if (r < 0)
+    if (r < 0 || r == 2)        /* a freeze: savestate_core0_poll() */
         return;
     req = -1;
     if (r) load(); else save();

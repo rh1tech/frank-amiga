@@ -414,6 +414,7 @@ static void __not_in_flash_func(emulation_loop)(void) {
 #endif
                 /* Waiting for the CPU: build messages meanwhile. */
                 const uint32_t c0 = DWT_CYCCNT;
+                savestate_core0_poll();
                 upload_core0_hold();
                 host_events_drain_batch(16);
 #ifdef FRANK_PROF

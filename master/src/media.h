@@ -47,6 +47,8 @@ bool media_insert(int drive, const char *path);
 /* Savestate on the slave (PSRAM, this firmware build only): save or load
  * at its next frame end. */
 bool media_state(bool load);
+/* Savestate to/from a file on the SD card (any machine, A1200 included). */
+bool media_state_file(bool load, const char *path);
 /* A byte of Amiga memory: written (value >= 0) and read back, or only read
  * (value < 0); -1 if the slave did not answer. */
 int media_poke(uint32_t addr, int value);

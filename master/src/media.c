@@ -409,6 +409,90 @@ bool media_state(bool load) {
     return ctrl(LINK_OP_STATE, load ? 1u : 0u, 0);
 }
 
+/* Savestates on the SD card (link_proto.h STATE*): the slave freezes at a
+ * frame end; its emulator ranges and RAM go to or come from `path`
+ * (ranges first: they hold the RAM banks' places). A state belongs to the
+ * slave firmware and machine that made it; a load refuses anything else. */
+#define STATE_FILE_MAGIC 0x46415331u    /* "FAS1" */
+static bool state_info(link_state_info_t *i) {
+    if (!ctrl(LINK_OP_STATEINFO, 0, 0)) return false;
+    memcpy(i, (const uint8_t *)link_rx_hdr(sess) + sizeof(link_hdr_t), sizeof *i);
+    return i->magic == LINK_STATE_MAGIC;
+}
+
+static bool state_freeze(link_state_info_t *i) {
+    if (!ctrl(LINK_OP_STATE, 2, 0)) return false;
+    for (int t = 0; t < 2000; t++) {            /* up to 10 s */
+        if (state_info(i) && i->frozen) {
+            if (t > 20) printf("state: stopped after %d ms\n", t * 5);
+            return true;
+        }
+        sleep_ms(5);
+    }
+    return false;
+}
+
+bool media_state_file(bool load, const char *path) {
+    char p[256];
+    prefix_path(p, sizeof p, path);
+    if (!media_mount()) return false;
+    FIL f;
+    if (f_open(&f, p, load ? FA_READ : FA_WRITE | FA_CREATE_ALWAYS) != FR_OK &&
+        (!media_remount() ||
+         f_open(&f, p, load ? FA_READ : FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)) {
+        printf("state: cannot open %s\n", p);
+        return false;
+    }
+    stream_stop();
+    const uint64_t t0 = time_us_64();
+    link_state_info_t now, file;
+    bool ok = state_freeze(&now);
+    if (!ok) printf("state: the slave did not stop\n");
+    UINT n = 0;
+    if (ok && load) {
+        uint32_t magic = 0;
+        ok = f_read(&f, &magic, 4, &n) == FR_OK && n == 4 && magic == STATE_FILE_MAGIC &&
+             f_read(&f, &file, sizeof file, &n) == FR_OK && n == sizeof file &&
+             file.data_start == now.data_start && file.bss_start == now.bss_start &&
+             !memcmp(file.len, now.len, sizeof now.len);
+        if (!ok) printf("state: %s is not a state of this firmware and machine\n", p);
+    } else if (ok) {
+        const uint32_t magic = STATE_FILE_MAGIC;
+        ok = f_write(&f, &magic, 4, &n) == FR_OK && n == 4 &&
+             f_write(&f, &now, sizeof now, &n) == FR_OK && n == sizeof now;
+    }
+    for (uint32_t r = 0; ok && r < LINK_STATE_REGIONS; r++) {
+        for (uint32_t off = 0; ok && off < now.len[r]; ) {
+            const uint32_t left = now.len[r] - off;
+            const uint32_t chunk = left < sizeof buf ? left : sizeof buf;
+            const uint32_t a0 = r << 28 | off;
+            if (load) {
+                ok = f_read(&f, buf, chunk, &n) == FR_OK && n == chunk &&
+                     link_m_send_ctrl(sess, LINK_OP_STATEWRITE, a0, chunk, NULL, 0) &&
+                     link_m_bulk_send(sess, buf, chunk) && link_m_recv_ctrl(sess) &&
+                     link_rx_hdr(sess)->op == (LINK_OP_STATEWRITE | 1u) &&
+                     link_rx_hdr(sess)->arg0;
+            } else {
+                ok = ctrl(LINK_OP_STATEREAD, a0, chunk) && link_rx_hdr(sess)->arg0 &&
+                     link_m_bulk_recv(sess, buf, chunk) &&
+                     f_write(&f, buf, chunk, &n) == FR_OK && n == chunk;
+            }
+            off += chunk;
+        }
+    }
+    f_close(&f);
+    /* A failed load leaves a half-written machine: resume it as restored
+     * anyway (the display starts afresh), and say so. */
+    const bool thawed = ctrl(LINK_OP_STATE, load ? 4 : 3, 0);
+    stream_start();
+    uint32_t total = 0;
+    for (uint32_t r = 0; r < LINK_STATE_REGIONS; r++) total += now.len[r];
+    printf("state: %s %s (%lu KB) %s in %lu ms\n", load ? "loaded from" : "saved to", p,
+           (unsigned long)(total >> 10), ok && thawed ? "ok" : "FAILED",
+           (unsigned long)((time_us_64() - t0) / 1000u));
+    return ok && thawed;
+}
+
 int media_poke(uint32_t addr, int value) {
     if (!ctrl(LINK_OP_POKE, addr, value < 0 ? LINK_POKE_READ : (uint32_t)value & 0xFFu))
         return -1;

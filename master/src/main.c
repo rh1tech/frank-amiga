@@ -275,7 +275,8 @@ static void cmd_poke(int argc, char **argv) {
 static void cmd_state(int argc, char **argv) {
     const bool load = argc > 1 && !strcmp(argv[1], "load");
     if (argc < 2 || (!load && strcmp(argv[1], "save"))) return;
-    media_state(load);
+    if (argc > 2) media_state_file(load, argv[2]);   /* on the SD card */
+    else media_state(load);                          /* the slave's PSRAM slot */
 }
 
 /* fluxdump <drive> <track>|all: bench, decoded flux tracks into the track
@@ -520,7 +521,7 @@ static const console_cmd_t cmds[] = {
     { "key",    cmd_key,    "key <hex> [up|down|tap]: Amiga raw keycode" },
     { "mouse",  cmd_mouse,  "mouse <dx> <dy> [buttons]" },
     { "poke",   cmd_poke,   "poke <hex addr> [hex byte]...: Amiga memory (testing)" },
-    { "state",  cmd_state,  "state save|load: savestate (slave PSRAM)" },
+    { "state",  cmd_state,  "state save|load [file]: savestate (slave PSRAM, or a file on the SD card)" },
     { "sdrm",   cmd_sdrm,   "sdrm <path>: bench, delete a file from the card" },
     { "sdhold", cmd_sdhold, "sdhold: bench, pause flux decoding until the next sdput" },
     { "scpraw", cmd_scpraw, "scpraw <drive> <track>: bench, raw SCP track to PSRAM 0x7C0000" },

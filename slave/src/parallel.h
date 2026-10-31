@@ -43,6 +43,7 @@
 extern volatile uint32_t par_cpu_slot, par_dma_slot;
 extern volatile bool par_running;          /* core 1 runs the CPU */
 extern volatile int par_stop_req, par_cpu_parked;
+extern volatile int par_stop_between;      /* link_pump.c */
 
 /* Core 0: stop the CPU; with `between`, only between two instructions.
  * Returns false (CPU not stopped, nothing to undo) if it could not. */

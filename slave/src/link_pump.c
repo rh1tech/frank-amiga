@@ -271,6 +271,10 @@ void __not_in_flash_func(pump_service)(void) { pump_once(); }
 volatile uint32_t par_cpu_slot, par_dma_slot;
 volatile bool par_running;
 volatile int par_stop_req, par_cpu_parked;
+/* frank-amiga: stop the CPU between instructions only (a savestate through
+ * the master): unlike par_stop_req, an instruction waiting for the chipset
+ * (parSync()) completes first, the chipset's core running on meanwhile. */
+volatile int par_stop_between;
 /* The CPU's time: whole slots run, and an odd cycle carried over (this
  * core; m68kcpu.c reads them). Kept in slots, not cycles: a 32-bit cycle
  * count halved wraps at 2^31 slots (~10 minutes), half way round the
@@ -537,9 +541,9 @@ int __not_in_flash_func(parSkipSync)(int write, unsigned reg) {
 /* Runs the CPU for a little while, at most PAR_LEAD_SLOTS ahead of the
  * chipset; false if it had to wait. */
 static bool __not_in_flash_func(par_cpu_step)(void) {
-    if (par_stop_req) {
+    if (par_stop_req || par_stop_between) {
         par_cpu_parked = 1;
-        while (par_stop_req)
+        while (par_stop_req || par_stop_between)
             par_wait_step();
         par_cpu_parked = 0;
         __dmb();

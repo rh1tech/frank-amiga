@@ -224,9 +224,51 @@ bool upload_handle(link_session_t *s, uint16_t op) {
         return true;
     }
     case LINK_OP_STATE:
-        savestate_request(h->arg0 != 0, (int)h->arg1);
+        if (h->arg0 == 2)
+            savestate_freeze();
+        else if (h->arg0 == 3 || h->arg0 == 4)
+            savestate_thaw(h->arg0 == 4);
+        else
+            savestate_request(h->arg0 != 0, (int)h->arg1);
         link_s_send_ctrl(s, LINK_OP_STATE | 1, 0, 0, NULL, 0);
         return true;
+    case LINK_OP_STATEINFO: {
+        link_state_info_t i;
+        savestate_info(&i);
+        if (!i.frozen) {
+            /* Freezing: the master is not reading the stream, so core 0
+             * may wait on a full ring before its frame end; drop what it
+             * holds (as hold_core0()); the master resyncs afterwards. */
+            uint32_t slot;
+            host_events_drain();
+            const uint32_t n = host_ring_pending(&slot);
+            if (n) host_ring_consume(n);
+            host_frame_marks_clear();
+        }
+        link_s_send_ctrl(s, LINK_OP_STATEINFO | 1, i.frozen, 0, &i, sizeof i);
+        return true;
+    }
+    case LINK_OP_STATEREAD: {
+        const uint32_t n = h->arg1;
+        uint8_t *p = (n && n <= LINK_UPLOAD_CHUNK && !(n & 3u))
+            ? savestate_region(h->arg0 >> 28, h->arg0 & 0x0FFFFFFFu, n) : NULL;
+        link_s_send_ctrl(s, LINK_OP_STATEREAD | 1, p != NULL, 0, NULL, 0);
+        if (p) {
+            memcpy(bounce, p, n);           /* PSRAM or SRAM: one copy out */
+            link_s_bulk_send(s, bounce, n);
+        }
+        return true;
+    }
+    case LINK_OP_STATEWRITE: {
+        const uint32_t n = h->arg1;
+        const bool sized = n && n <= LINK_UPLOAD_CHUNK && !(n & 3u);
+        uint8_t *p = sized ? savestate_region(h->arg0 >> 28, h->arg0 & 0x0FFFFFFFu, n) : NULL;
+        bool ok = sized && link_s_bulk_recv(s, bounce, n);   /* sent anyway */
+        ok = ok && p != NULL;
+        if (ok) memcpy(p, bounce, n);
+        link_s_send_ctrl(s, LINK_OP_STATEWRITE | 1, ok, 0, NULL, 0);
+        return true;
+    }
     case LINK_OP_TRACKREQ: {
         int d = 0xFF, t = 0;
         if (!floppyTrackWanted(&d, &t)) d = 0xFF;
