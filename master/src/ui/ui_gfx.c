@@ -55,12 +55,13 @@ void ui_frame(const int x, const int y, const int w, const int h, const ui_color
 
 /* ── text ────────────────────────────────────────────────────────────── */
 
+/* frank-amiga: emboldened, Topaz-style: each pixel also to its right. */
 static void glyph(const int x, const int y, const char ch, const ui_color_t ink) {
     const uint8_t *g = ui_glyph(ch);
     for (int r = 0; r < UI_FONT_H; r++) {
-        const uint8_t bits = g[r];
+        const uint8_t bits = (uint8_t)(g[r] | g[r] >> 1);
         if (!bits) continue;
-        for (int b = 0; b < UI_FONT_W; b++) {
+        for (int b = 0; b < 6; b++) {
             if (!(bits & (0x20 >> b))) continue;
             ui_px(x + b, y + r, ink);
         }
@@ -216,3 +217,109 @@ void ui_rainbow(const int x, const int y) {
 }
 
 int ui_rainbow_w(void) { return 11; }
+
+/* ── frank-amiga: Workbench 2/3 imagery ─────────────────────────────── */
+
+/* A bevel box: raised (shine top/left, shadow bottom/right) or recessed.
+ * Left and right edges are two pixels wide, as GadTools draws them on a
+ * hires screen so that they look as thick as the top and bottom. */
+void ui_bevel(const int x, const int y, const int w, const int h, const bool raised) {
+    if (w < 4 || h < 2) return;
+    const ui_color_t lt = raised ? C_WHITE : C_SHADOW;
+    const ui_color_t dk = raised ? C_SHADOW : C_WHITE;
+    ui_hline(x, y, w - 1, lt);
+    ui_vline(x, y, h - 1, lt);
+    ui_vline(x + 1, y, h - 1, lt);
+    ui_hline(x + 1, y + h - 1, w - 1, dk);
+    ui_vline(x + w - 1, y, h, dk);
+    ui_vline(x + w - 2, y + 1, h - 1, dk);
+}
+
+/* A raised button with its label centred; `sel` fills it blue. */
+void ui_button(const int x, const int y, const int w, const int h, const char *label,
+               const bool sel) {
+    ui_fill(x + 2, y + 1, w - 4, h - 2, sel ? C_SEL_BG : C_PANEL);
+    ui_bevel(x, y, w, h, !sel);
+    const int tw = ui_text_width(label);
+    ui_text(x + (w - tw) / 2, y + (h - UI_FONT_H) / 2 + 1, label, C_TEXT);
+}
+
+/* The window's close gadget (a box in a box) at x, title bar height h. */
+static void close_gadget(const int x, const int y, const int h, const ui_color_t fill) {
+    const int w = 18;
+    ui_fill(x, y, w, h, fill);
+    ui_bevel(x, y, w, h, true);
+    ui_fill(x + 6, y + 3, 6, h - 6, C_WHITE);
+    ui_frame(x + 6, y + 3, 6, h - 6, C_SHADOW);
+}
+
+/* The depth gadget: two overlapping boxes, the front one white. */
+static void depth_gadget(const int x, const int y, const int h, const ui_color_t fill) {
+    const int w = 22;
+    ui_fill(x, y, w, h, fill);
+    ui_bevel(x, y, w, h, true);
+    ui_frame(x + 5, y + 2, 9, h - 5, C_SHADOW);
+    ui_fill(x + 9, y + 4, 9, h - 5, C_WHITE);
+    ui_frame(x + 9, y + 4, 9, h - 5, C_SHADOW);
+}
+
+/* A Workbench window: frame, title bar (blue while active) with its close
+ * and depth gadgets and the title, grey inside. Returns the inner box. */
+void ui_window(const int x, const int y, const int w, const int h, const char *title,
+               const bool active, int *ix, int *iy, int *iw, int *ih) {
+    const int th = UI_FONT_H + 1;               /* title bar */
+    const ui_color_t border = active ? C_SEL_BG : C_PANEL;
+    ui_fill(x, y, w, h, border);
+    ui_bevel(x, y, w, h, true);
+    close_gadget(x, y, th, border);
+    depth_gadget(x + w - 22, y, th, border);
+    ui_bevel(x + 18, y, w - 40, th, true);
+    if (title) ui_text_clip(x + 24, y + 1, w - 70, title, active ? C_TEXT : C_TEXT_DIM);
+    /* the inner frame: borders of 4 px left/right, 2 px at the bottom */
+    const int bx = x + 4, by = y + th, bw = w - 8, bh = h - th - 2;
+    ui_fill(bx, by, bw, bh, C_PANEL);
+    ui_bevel(bx - 2, by, bw + 4, bh + 1, false);
+    if (ix) *ix = bx + 2;
+    if (iy) *iy = by + 2;
+    if (iw) *iw = bw - 4;
+    if (ih) *ih = bh - 3;
+}
+
+/* The screen's title bar: white, its text black, a depth gadget right. */
+void ui_screen_bar(const char *title) {
+    const int h = UI_FONT_H + 1;
+    ui_fill(0, 0, UI_SURF_W, h, C_WHITE);
+    ui_hline(0, h, UI_SURF_W, C_SHADOW);
+    ui_text(6, 1, title, C_TEXT);
+    depth_gadget(UI_SURF_W - 22, 0, h, C_WHITE);
+}
+
+/* GadTools' cycle glyph (a loop with an arrow) and its separator. */
+void ui_cycle_glyph(const int x, const int y, const ui_color_t c) {
+    ui_hline(x + 2, y, 6, c);
+    ui_vline(x, y + 2, 5, c);
+    ui_vline(x + 1, y + 1, 7, c);
+    ui_hline(x + 2, y + 8, 6, c);
+    ui_vline(x + 8, y + 1, 2, c);
+    ui_vline(x + 9, y + 1, 2, c);
+    ui_hline(x + 6, y + 3, 6, c);      /* the arrowhead */
+    ui_hline(x + 7, y + 4, 4, c);
+    ui_hline(x + 8, y + 5, 2, c);
+}
+
+/* A checkmark, 12x8. */
+void ui_checkmark(const int x, const int y, const ui_color_t c) {
+    static const uint16_t rows[8] = {
+        0x003, 0x006, 0x00C, 0x018, 0xC30, 0x660, 0x3C0, 0x180,
+    };
+    for (int r = 0; r < 8; r++)
+        for (int b = 0; b < 12; b++)
+            if (rows[r] & (0x800 >> b)) ui_px(x + b, y + r, c);
+}
+
+/* GadTools' MX (radio) knob, 16x9: raised; chosen, recessed with a dot. */
+void ui_mx(const int x, const int y, const bool on) {
+    ui_fill(x + 2, y + 1, 12, 7, C_PANEL);
+    ui_bevel(x, y, 16, 9, !on);
+    if (on) ui_fill(x + 5, y + 3, 6, 3, C_SHADOW);
+}

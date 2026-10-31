@@ -14,7 +14,9 @@
 
 #include <stdint.h>
 
-#define UI_FONT_W      6      /* cell width: 5 px art + 1 px advance gap */
+/* frank-amiga: drawn emboldened (every stroke two pixels wide, as Topaz's
+ * are) on a hires surface, so a cell is 8 wide: 6 px of ink, 2 of gap. */
+#define UI_FONT_W      8      /* cell width */
 #define UI_FONT_H     10      /* cell height; baseline row 7, descenders 8..9 */
 #define UI_FONT_FIRST 0x20
 /* Past '~' the range is ours: 0x80..0x86 are the UI symbols (arrows, return,

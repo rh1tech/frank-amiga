@@ -114,36 +114,38 @@ static char query[32];
  * other side of this surface's 53.
  */
 static struct {
-    int pad, margin, ix, iy, iw, ih;
-    int hdr_h, path_h, foot_h, row_h;
-    int body_y, body_h, rows;
-    int lx, lw, sep_x, rx, rw;
+    int ix, iy, iw, ih;            /* the window's inside */
+    int row_h, rows;
+    int lx, ly, lw, lh;            /* the listview */
+    int body_y;                    /* its first row */
+    int f1_y, f2_y, fx, fw;        /* the Drawer / File fields */
+    int btn_y;
 } L;
 
+static const int win_x = 8, win_y = UI_FONT_H + 4;
+static const int win_w = UI_SURF_W - 16;
+static const int win_h = UI_SURF_H - (UI_FONT_H + 4) - 4;
+
 static void compute_layout(void) {
-    L.pad    = 2;
-    L.margin = 2;
-    L.ix = L.margin + 1;
-    L.iy = 3;
-    L.iw = UI_SURF_W - 2 * L.ix;
-    L.ih = UI_SURF_H - L.iy - 3;
+    const int th = UI_FONT_H + 1;
+    L.ix = win_x + 6;
+    L.iy = win_y + th + 2;
+    L.iw = win_w - 12;
+    L.ih = win_h - th - 5;
+    L.row_h = UI_FONT_H + 1;
 
-    L.hdr_h  = UI_FONT_H + 6;
-    L.path_h = UI_FONT_H + 4;
-    L.foot_h = UI_FONT_H + 4;
-    L.row_h  = UI_FONT_H + 2;
-
-    L.body_y = L.iy + L.hdr_h + L.path_h;
-    L.body_h = L.iy + L.ih - L.foot_h - L.body_y;
-    L.rows   = L.body_h / L.row_h;
-
-    /* Info pane: a fixed character budget; the list takes the rest. */
-    const int ichars = (ui_cols() >= 52) ? 17 : 14;
-    L.rw    = ichars * ui_glyph_w() + 2 * L.pad;
-    L.rx    = L.ix + L.iw - L.rw;
-    L.sep_x = L.rx - 1;
-    L.lx    = L.ix;
-    L.lw    = L.sep_x - L.lx;
+    const int fh = UI_FONT_H + 5;           /* a text field, a button */
+    L.btn_y = L.iy + L.ih - fh - 4;
+    L.f2_y = L.btn_y - fh - 6;
+    L.f1_y = L.f2_y - fh - 3;
+    L.lx = L.ix + 6;
+    L.ly = L.iy + 4;
+    L.lw = L.iw - 12;
+    L.lh = L.f1_y - 6 - L.ly;
+    L.body_y = L.ly + 3;
+    L.rows = (L.lh - 6) / L.row_h;
+    L.fx = L.ix + 6 + 8 * UI_FONT_W;
+    L.fw = L.ix + L.iw - 6 - L.fx;
 }
 
 /* ── the filter ──────────────────────────────────────────────────────── */
@@ -202,48 +204,28 @@ static bool runnable(const storage_entry_t *e) {
     return e->kind != FILE_OTHER;
 }
 
-/* ── drawing ─────────────────────────────────────────────────────────── */
+/* ── drawing: an ASL file requester ──────────────────────────────────── */
 
 static void draw_chrome(void) {
     ui_fill(0, 0, UI_SURF_W, UI_SURF_H, C_BG);
-    ui_round_rect(L.margin, L.iy - 1, UI_SURF_W - 2 * L.margin, L.ih + 2, 4,
-                  C_SEP, C_PANEL);
-    ui_vline(L.sep_x, L.body_y, L.body_h, C_SEP);
+    char t[80];
+    snprintf(t, sizeof t, "frank-amiga  %s", ui_machine_line());
+    ui_screen_bar(t);
 }
 
 static void draw_header(void) {
-    const int y = L.iy;
-    ui_fill(L.ix, y, L.iw, L.hdr_h, C_PANEL);
-    ui_rainbow(L.ix + L.pad, y + 3);
-    int tx = L.ix + L.pad + ui_rainbow_w() + 2 * L.pad;
-    tx += ui_text(tx, y + 4, "frank-amiga  Files", C_WHITE);
-    (void)tx;
-
-    char cnt[28];
+    char title[48];
     const int n = vis_total();
-    if (n > 0) snprintf(cnt, sizeof cnt, "%d/%d", sel + 1, n);
-    else       snprintf(cnt, sizeof cnt, "empty");
-    ui_text(L.ix + L.iw - ui_text_width(cnt) - L.pad, y + 4, cnt, C_TEXT_DIM);
-
-    ui_hline(L.ix, y + L.hdr_h - 1, L.iw, C_SEP);
+    if (n > 0) snprintf(title, sizeof title, "Select a file   %d/%d", sel + 1, n);
+    else       snprintf(title, sizeof title, "Select a file");
+    ui_window(win_x, win_y, win_w, win_h, title, true, NULL, NULL, NULL, NULL);
 }
 
-static void draw_path_bar(void) {
-    const int y = L.iy + L.hdr_h;
-    ui_fill(L.ix, y, L.iw, L.path_h, C_PANEL_ALT);
-
-    /* Long paths keep their tail: the deepest directories are what
-     * orients the user, not the volume root they all share. */
-    const int fits = (L.iw - 2 * L.pad) / ui_glyph_w();
-    const int len = (int)strlen(cwd);
-    if (len > fits && fits > 2) {
-        char buf[STORAGE_MAX_PATH + 4];
-        snprintf(buf, sizeof buf, "..%s", cwd + len - fits + 2);
-        ui_text(L.ix + L.pad, y + 2, buf, C_TEXT);
-    } else {
-        ui_text(L.ix + L.pad, y + 2, cwd, C_TEXT);
-    }
-    ui_hline(L.ix, y + L.path_h - 1, L.iw, C_SEP);
+static void size_text(const storage_entry_t *e, char *buf, size_t n) {
+    if (e->kind == FILE_DIR)        snprintf(buf, n, "Drawer");
+    else if (e->size < 100000u)     snprintf(buf, n, "%u", (unsigned)e->size);
+    else if (e->size < 10u << 20)   snprintf(buf, n, "%uK", (unsigned)(e->size >> 10));
+    else                            snprintf(buf, n, "%uM", (unsigned)(e->size >> 20));
 }
 
 static void draw_list_row(const int vis_row) {
@@ -252,140 +234,95 @@ static void draw_list_row(const int vis_row) {
     const int v = top + vis_row;
     const int n = vis_total();
     const bool is_sel = (v == sel) && (v < n);
-
-    /* Room for the scrollbar hairline at the right edge of the pane. */
-    const int sb = (n > L.rows) ? 2 : 0;
-    ui_fill(L.lx, y, L.lw - sb, L.row_h, is_sel ? C_SEL_BG : C_PANEL);
+    const int sb = (n > L.rows) ? 18 : 0;   /* the scroller */
+    const int x = L.lx + 3, w = L.lw - 6 - sb;
+    ui_fill(x, y, w, L.row_h, is_sel ? C_SEL_BG : C_PANEL);
     if (v >= n) return;
 
     const storage_entry_t *e = vis_entry(v);
     if (!e) return;
-    const bool dir = (e->kind == FILE_DIR);
-
-    ui_color_t ink;
-    if (is_sel)   ink = C_WHITE;
-    else if (dir) ink = C_TEXT;
-    else          ink = runnable(e) ? C_TEXT : C_TEXT_DIM;
-
-    const int mark_w = dir ? (ui_chevron_w() + L.pad) : 0;
-    ui_text_clip_mid(L.lx + L.pad, y + 1, L.lw - sb - 2 * L.pad - mark_w, e->name, ink);
-    if (dir)
-        ui_chevron(L.lx + L.lw - sb - L.pad - ui_chevron_w(), y + L.row_h / 2 - 3,
-                   is_sel ? C_WHITE : C_DISABLED);
+    /* drawers in white, as ASL shows them; files black, others ghosted */
+    const ui_color_t ink = e->kind == FILE_DIR ? C_WHITE : runnable(e) ? C_TEXT : C_TEXT_DIM;
+    char sz[16];
+    size_text(e, sz, sizeof sz);
+    const int szw = 7 * UI_FONT_W;
+    ui_text_clip_mid(x + 4, y + 1, w - szw - 16, e->name, ink);
+    ui_text(x + w - 4 - ui_text_width(sz), y + 1, sz, ink);
 }
 
 static void draw_scrollbar(void) {
     const int n = vis_total();
     if (n <= L.rows) return;
-    const int x = L.sep_x - 2;
-    ui_fill(x, L.body_y, 1, L.body_h, C_PANEL_ALT);
-    int th = L.body_h * L.rows / n;
-    if (th < 6) th = 6;
-    const int span = L.body_h - th;
+    /* a proportional gadget: a recessed track, a raised knob */
+    const int x = L.lx + L.lw - 3 - 16, y = L.ly + 3, h = L.lh - 6;
+    ui_fill(x, y, 16, h, C_PANEL_ALT);
+    ui_bevel(x, y, 16, h, false);
+    int th = (h - 4) * L.rows / n;
+    if (th < 8) th = 8;
+    const int span = h - 4 - th;
     const int max_top = n - L.rows;
-    const int ty = L.body_y + (max_top > 0 ? span * top / max_top : 0);
-    ui_fill(x, ty, 1, th, C_DISABLED);
+    const int ty = y + 2 + (max_top > 0 ? span * top / max_top : 0);
+    ui_fill(x + 2, ty, 12, th, C_PANEL);
+    ui_bevel(x + 2, ty, 12, th, true);
 }
 
 static void draw_list(void) {
+    ui_fill(L.lx, L.ly, L.lw, L.lh, C_PANEL);
+    ui_bevel(L.lx, L.ly, L.lw, L.lh, false);
     for (int r = 0; r < L.rows; r++) draw_list_row(r);
     draw_scrollbar();
 }
 
-/* The info pane: everything known about the focused entry, then the verbs. */
+/* A labelled, recessed text field (ASL's Drawer / File gadgets). */
+static void field(const int y, const char *label, const char *text, const char *right,
+                  const ui_color_t right_ink) {
+    const int fh = UI_FONT_H + 5;
+    ui_text(L.fx - ui_text_width(label) - 8, y + 3, label, C_TEXT);
+    ui_fill(L.fx, y, L.fw, fh, C_PANEL);
+    ui_bevel(L.fx, y, L.fw, fh, false);
+    const int rw = right && *right ? ui_text_width(right) : 0;
+    if (rw) ui_text(L.fx + L.fw - 8 - rw, y + 3, right, right_ink);
+    ui_text_clip_mid(L.fx + 8, y + 3, L.fw - 24 - rw, text, C_TEXT);
+}
+
 static void draw_info(void) {
-    const int x = L.rx, w = L.rw;
-    ui_fill(x, L.body_y, w, L.body_h, C_PANEL);
-    int y = L.body_y + 2;
-    const int lh = UI_FONT_H + 2;
-    const int tx = x + L.pad, tw = w - 2 * L.pad;
-    const int fits = tw / ui_glyph_w();
-
-    const storage_entry_t *e = vis_entry(sel);
-    if (!e) {
-        ui_text(tx, y, query[0] ? "No match" : "No files", C_TEXT_DIM);
-        return;
-    }
-
-    /* Full name, wrapped over up to 3 lines (the list may have clipped it). */
-    const int len = (int)strlen(e->name);
-    for (int ln = 0; ln < 3 && ln * fits < len; ln++) {
-        char buf[64];
-        snprintf(buf, sizeof buf, "%.*s", fits, e->name + ln * fits);
-        ui_text(tx, y, buf, C_WHITE);
-        y += lh;
-    }
-    y += 2;
-
-    if (e->kind == FILE_DIR) {
-        ui_text(tx, y, "Folder", C_TEXT_DIM);
-        y += lh;
-    } else {
-        ui_text(tx, y, type_label(e), runnable(e) ? C_ACCENT : C_TEXT_DIM);
-        y += lh;
-        char buf[24];
-        if (e->size < 10000u)              snprintf(buf, sizeof buf, "%u bytes", (unsigned)e->size);
-        else if (e->size < 10u << 20)      snprintf(buf, sizeof buf, "%u KB", (unsigned)(e->size >> 10));
-        else                               snprintf(buf, sizeof buf, "%u MB", (unsigned)(e->size >> 20));
-        ui_text(tx, y, buf, C_TEXT);
-        y += lh;
-    }
-    y += 3;
-
-    /* Verbs from the bottom up would jump around; a fixed block reads better. */
-    ui_hline(tx, y, tw, C_SEP);
-    y += 3;
-    const bool dir = (e->kind == FILE_DIR);
-    const struct { const char *k, *what; bool on; } verbs[] = {
-        { SYM_ENTER, dir ? "Open" : "Use", dir || runnable(e) },
-        { SYM_LEFT,  "Up",       strcmp(cwd, "/") != 0 },
-        { "F3",      "Find",     true },
-        { "F12",     "Settings", true },
-    };
-    for (unsigned i = 0; i < sizeof verbs / sizeof verbs[0]; i++) {
-        if (!verbs[i].on) continue;
-        if (y + lh > L.body_y + L.body_h) break;
-        const int kw = ui_text_width(verbs[i].k);
-        ui_text(tx, y, verbs[i].k, C_TEXT_DIM);
-        ui_text(tx + kw + ui_glyph_w(), y, verbs[i].what, C_TEXT);
-        y += lh;
-    }
-}
-
-static void draw_footer(void) {
-    const int y = L.iy + L.ih - L.foot_h;
-    ui_fill(L.ix, y, L.iw, L.foot_h, C_FOOT_BG);
-    ui_hline(L.ix, y, L.iw, C_SEP);
-
     if (searching) {
-        const int lx = L.ix + L.pad;
-        ui_text(lx, y + 3, "Find:", C_ACCENT);
-        const int qx = lx + 6 * ui_glyph_w();
-        char buf[sizeof query + 2];
-        snprintf(buf, sizeof buf, "%s_", query);
-        ui_text_clip(qx, y + 3, L.ix + L.iw - qx - L.pad, buf, C_WHITE);
-        return;
+        char q[sizeof query + 2];
+        snprintf(q, sizeof q, "%s_", query);
+        field(L.f1_y, "Pattern", q, "Esc: off", C_TEXT_DIM);
+    } else {
+        field(L.f1_y, "Drawer", cwd, NULL, C_TEXT);
     }
-
-    if (status[0]) {
-        ui_text_clip(L.ix + L.pad, y + 3, L.iw - 2 * L.pad, status, C_ACCENT);
-        return;
-    }
-    ui_text(L.ix + L.pad, y + 3,
-            SYM_UP SYM_DOWN " Move  " SYM_ENTER " Open  " SYM_LEFT " Up  F3 Find  Esc Close",
-            C_TEXT_DIM);
+    const storage_entry_t *e = vis_entry(sel);
+    if (status[0])
+        field(L.f2_y, "File", e ? e->name : "", status, C_WHITE);
+    else
+        field(L.f2_y, "File", e ? e->name : (query[0] ? "(no match)" : "(empty)"),
+              e ? type_label(e) : "", e && runnable(e) ? C_TEXT : C_TEXT_DIM);
 }
 
-/* Bands square the window corners off — the border re-pass restores them. */
-static void frame_fix(void) {
-    ui_round_rect_border(L.margin, L.iy - 1, UI_SURF_W - 2 * L.margin, L.ih + 2, 4,
-                         C_SEP, C_BG);
+/* ASL's buttons, each with its key (no mouse here). */
+static void draw_footer(void) {
+    static const char *const b[4] = {
+        "Use " SYM_ENTER, SYM_LEFT " Parent", "F12 Settings", "Esc Cancel",
+    };
+    const int fh = UI_FONT_H + 5;
+    const int x0 = L.ix + 6, x1 = L.ix + L.iw - 6;
+    int w[4], total = 0;
+    for (int i = 0; i < 4; i++) { w[i] = ui_text_width(b[i]) + 24; total += w[i]; }
+    const int gap = (x1 - x0 - total) / 3;
+    int x = x0;
+    for (int i = 0; i < 4; i++) {
+        ui_button(x, L.btn_y, w[i], fh, b[i], false);
+        x += w[i] + gap;
+    }
 }
+
+static void frame_fix(void) { }
 
 static void draw_all(void) {
     draw_chrome();
     draw_header();
-    draw_path_bar();
     draw_list();
     draw_info();
     draw_footer();
@@ -457,8 +394,7 @@ static void leave_dir(void) {
 
 static void show(const char *what) {
     snprintf(status, sizeof status, "%s", what);
-    draw_footer();
-    frame_fix();
+    draw_info();
 }
 
 /* Enter on a file: what it is decides. True when the Amiga got it (the

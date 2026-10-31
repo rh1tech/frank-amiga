@@ -5,9 +5,10 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * frank-dino's vga.h names, so its UI files come across unchanged: a
- * 320x240 surface of 16 colour roles, doubled onto the 640-pixel HDMI
- * line, centred in the 256 rows of the PAL picture. There is no memory to
+ * frank-dino's vga.h names, so its UI files come across: a 640x256
+ * surface of 16 colours, a PAL Workbench hires screen (each pixel one
+ * HDMI pixel wide and two lines tall, as a hires non-interlaced Amiga
+ * screen shows). There is no memory to
  * spare for it: the menu is modal (the Amiga is frozen while it is open),
  * so it borrows the Amiga frame on screen (denise_frames.c), which the
  * Amiga redraws in full when it resumes.
@@ -17,8 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define VGA_UI_W 320
-#define VGA_UI_H 240
+#define VGA_UI_W 640
+#define VGA_UI_H 256
 
 typedef enum { VGA_MODE_AMIGA = 0, VGA_MODE_UI } vga_mode_t;
 

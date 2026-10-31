@@ -98,6 +98,15 @@ void ui_round_rect(int x, int y, int w, int h, int r, ui_color_t border, ui_colo
  */
 void ui_round_rect_border(int x, int y, int w, int h, int r,
                           ui_color_t border, ui_color_t outside);
+/* frank-amiga: Workbench 2/3 imagery (ui_gfx.c). */
+void ui_bevel(int x, int y, int w, int h, bool raised);
+void ui_button(int x, int y, int w, int h, const char *label, bool sel);
+void ui_window(int x, int y, int w, int h, const char *title, bool active,
+               int *ix, int *iy, int *iw, int *ih);
+void ui_screen_bar(const char *title);
+void ui_cycle_glyph(int x, int y, ui_color_t c);
+void ui_checkmark(int x, int y, ui_color_t c);
+void ui_mx(int x, int y, bool on);
 /* The ZX rainbow mark of the header. */
 void ui_rainbow(int x, int y);
 int  ui_rainbow_w(void);

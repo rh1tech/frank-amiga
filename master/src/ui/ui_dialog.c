@@ -41,67 +41,72 @@ static int max_line_width(const char *s) {
 }
 
 /*
- * Draw the box chrome and the body text; returns the box so callers can
- * add buttons under it. `extra_h` reserves room below the text.
+ * frank-amiga: a Workbench requester. The window (title bar, frame) with
+ * the body text inside; returns the window's box so callers can put the
+ * buttons along its bottom. `extra_h` reserves room below the text.
  */
+#define BTN_H (UI_FONT_H + 5)
+
 static box_t draw_box(const char *text_body, const char *title, const int extra_h,
                       const ui_color_t border, const int min_w) {
-    const int pad = 4;
+    (void)border;
     const int lh  = UI_FONT_H + 2;
-    const int tl  = title ? lh + 2 : 0;
+    const int chrome_w = 12 + 16, chrome_h = UI_FONT_H + 1 + 5 + 8;
 
     int tw = max_line_width(text_body);
-    if (title) { const int t2 = ui_text_width(title); if (t2 > tw) tw = t2; }
-
     box_t b;
-    b.w = tw + 2 * pad;
-    if (b.w < min_w) b.w = min_w;
-    const int wmax = UI_SURF_W - 8;
-    if (b.w > wmax) b.w = wmax;
-    b.h = tl + line_count(text_body) * lh + extra_h + 2 * pad;
-    if (b.h > UI_SURF_H - 8) b.h = UI_SURF_H - 8;
+    b.w = tw + chrome_w;
+    if (b.w < min_w + chrome_w) b.w = min_w + chrome_w;
+    if (b.w < 200) b.w = 200;
+    if (b.w > UI_SURF_W - 16) b.w = UI_SURF_W - 16;
+    b.h = line_count(text_body) * lh + extra_h + chrome_h;
+    if (b.h > UI_SURF_H - 16) b.h = UI_SURF_H - 16;
     b.x = (UI_SURF_W - b.w) / 2;
     b.y = (UI_SURF_H - b.h) / 2;
 
-    /* Drop shadow, then the window: it is what separates a modal from
-     * the page it is standing on. */
-    ui_fill(b.x + 2, b.y + 2, b.w, b.h, C_SHADOW);
-    ui_round_rect(b.x, b.y, b.w, b.h, 3, border, C_PANEL_ALT);
-
-    int y = b.y + pad;
-    if (title) {
-        ui_text(b.x + pad, y, title, C_WHITE);
-        ui_hline(b.x + pad, y + lh, b.w - 2 * pad, C_SEP);
-        y += tl + 2;
-    }
-
+    int ix, iy, iw, ih;
+    ui_window(b.x, b.y, b.w, b.h, title ? title : "frank-amiga Request", true,
+              &ix, &iy, &iw, &ih);
+    (void)ih;
+    int y = iy + 4;
     const char *p = text_body;
-    char line[64];
+    char line[96];
     while (*p) {
         size_t i = 0;
         while (*p && *p != '\n' && i < sizeof line - 1) line[i++] = *p++;
         line[i] = 0;
         if (*p == '\n') p++;
-        ui_text_clip(b.x + pad, y, b.w - 2 * pad, line, C_TEXT);
+        /* centred, as EasyRequest() sets its text */
+        const int lw = ui_text_width(line) < iw - 16 ? ui_text_width(line) : iw - 16;
+        ui_text_clip(ix + (iw - lw) / 2, y, iw - 16, line, C_TEXT);
         y += lh;
-        if (y > b.y + b.h - pad) break;
+        if (y > b.y + b.h - extra_h) break;
     }
     return b;
 }
 
-static void draw_yes_no(const box_t *b, const bool yes) {
-    const int pad = 4;
-    const int lh  = UI_FONT_H + 2;
-    const int by  = b->y + b->h - pad - lh;
-    const int bw  = 5 * ui_glyph_w();          /* " Yes " / " No  " */
-    const int gap = 2 * ui_glyph_w();
-    int bx = b->x + (b->w - 2 * bw - gap) / 2;
+/* A row of buttons along the requester's bottom: the first left, the
+ * last right, the others between (EasyRequest()'s gadgets). */
+static void draw_buttons(const box_t *b, const char *const *btns, const int n, const int sel) {
+    const int by = b->y + b->h - BTN_H - 6;
+    const int x0 = b->x + 10, x1 = b->x + b->w - 10;
+    int bw[8], total = 0;
+    for (int i = 0; i < n && i < 8; i++) {
+        bw[i] = ui_text_width(btns[i]) + 24;
+        if (bw[i] < 64) bw[i] = 64;
+        total += bw[i];
+    }
+    const int gap = n > 1 ? (x1 - x0 - total) / (n - 1) : 0;
+    int x = n > 1 ? x0 : b->x + (b->w - bw[0]) / 2;
+    for (int i = 0; i < n && i < 8; i++) {
+        ui_button(x, by, bw[i], BTN_H, btns[i], i == sel);
+        x += bw[i] + gap;
+    }
+}
 
-    ui_fill(bx, by - 1, bw, lh, yes ? C_SEL_BG : C_PANEL_ALT);
-    ui_text(bx + (bw - 3 * ui_glyph_w()) / 2, by, "Yes", yes ? C_WHITE : C_TEXT_DIM);
-    bx += bw + gap;
-    ui_fill(bx, by - 1, bw, lh, yes ? C_PANEL_ALT : C_SEL_BG);
-    ui_text(bx + (bw - 2 * ui_glyph_w()) / 2, by, "No", yes ? C_TEXT_DIM : C_WHITE);
+static void draw_yes_no(const box_t *b, const bool yes) {
+    static const char *const yn[2] = { "Yes", "No" };
+    draw_buttons(b, yn, 2, yes ? 0 : 1);
 }
 
 /* ── keys ────────────────────────────────────────────────────────────── */
@@ -135,8 +140,7 @@ static dkey_t dlg_key(char *ch, const int wait_ms) {
 /* ── the dialogs ─────────────────────────────────────────────────────── */
 
 bool ui_confirm(const char *text, const char *title, const bool default_yes) {
-    const int lh = UI_FONT_H + 2;
-    box_t b = draw_box(text, title, lh + 6, C_SEP, 0);
+    box_t b = draw_box(text, title, BTN_H + 10, C_SEP, 0);
 
     /*
      * Enter must not destroy, so the default is No -- except where the
@@ -164,26 +168,19 @@ bool ui_confirm(const char *text, const char *title, const bool default_yes) {
 
 int ui_choice(const char *text, const char *const *btns, const int n,
               const int initial, const int esc_result) {
-    const int lh = UI_FONT_H + 2;
-
-    /* The box must fit the button row too. */
+    /* The window must fit the button row too. */
     int bw_total = 0;
-    for (int i = 0; i < n; i++) bw_total += ((int)strlen(btns[i]) + 2) * ui_glyph_w();
-    bw_total += (n - 1) * 2 * ui_glyph_w();
+    for (int i = 0; i < n; i++) {
+        const int w = ui_text_width(btns[i]) + 24;
+        bw_total += (w < 64 ? 64 : w) + 16;
+    }
 
-    box_t b = draw_box(text, NULL, lh + 6, C_SEP, bw_total + 8);
+    box_t b = draw_box(text, NULL, BTN_H + 10, C_SEP, bw_total);
 
     int sel = (initial >= 0 && initial < n) ? initial : 0;
-    const int by = b.y + b.h - 4 - lh;
 
     for (;;) {
-        int x = b.x + (b.w - bw_total) / 2;
-        for (int i = 0; i < n; i++) {
-            const int w = ((int)strlen(btns[i]) + 2) * ui_glyph_w();
-            ui_fill(x, by - 1, w, lh, i == sel ? C_SEL_BG : C_PANEL_ALT);
-            ui_text(x + ui_glyph_w(), by, btns[i], i == sel ? C_WHITE : C_TEXT_DIM);
-            x += w + 2 * ui_glyph_w();
-        }
+        draw_buttons(&b, btns, n, sel);
 
         char ch = 0;
         switch (dlg_key(&ch, -1)) {
