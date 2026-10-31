@@ -1193,9 +1193,11 @@ static bool host_events_drain_locked(uint32_t budget) {
             // blocks, or in the border (ATK's colour bars run through the
             // border lines too). As dmaBeamColumn(): a colour write shows
             // one colour clock (4 columns) before the bitplane pixel
-            // reference.
+            // reference. AGA: two (Castlevania AGA turns COLOR00 black
+            // at colour clock 218 to end its picture at DIWSTOP $1B0;
+            // one clock left a 2-pixel stripe of it in the border).
             const int row = (int)(h >> 12 & 0x1ffu) - OMEGA_DIRECT_FIRST_LINE;
-            int x = 2 * (2 * (int)(h >> 21 & 0xffu) - c1_layout_first) - 4;
+            int x = 2 * (2 * (int)(h >> 21 & 0xffu) - c1_layout_first) - (omegaAga ? 8 : 4);
             const int in_image = row >= 0 && row < OMEGA_DIRECT_ROWS &&
                                  x > 0 && x < HOST_RASTER_W;
             if (x > 0x3ff)
