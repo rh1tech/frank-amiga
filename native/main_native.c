@@ -632,13 +632,17 @@ int main(int argc, char **argv) {
 
         // OMEGA_JOY: "frame:bits,..." - from each frame, the joystick in
         // port 1 (bits as the board's link: 1 up, 2 down, 4 left, 8 right,
-        // 16 fire), to replay a game's moves.
+        // 16 fire, 32 second button), to replay a game's moves. The POT pins
+        // read released, as the board's (slave main.c): at 0, Castlevania
+        // AGA took the second button for held and never left its title.
         {
             static const char *joy;
             static int joyRead;
             if (!joyRead) {
                 joyRead = 1;
                 joy = getenv("OMEGA_JOY");
+                if (joy)
+                    chipset.potinp |= 0x5500;
             }
             char *next;
             const unsigned long frame = joy && *joy ? strtoul(joy, &next, 10) : 0;
@@ -649,6 +653,8 @@ int main(int argc, char **argv) {
                 chipset.joy1dat = (uint16_t)(r << 1 | (d ^ r) | l << 9 | (u ^ l) << 8);
                 if (b & 16) CIAA.pra &= (uint8_t)~0x80;
                 else        CIAA.pra |= 0x80;
+                if (b & 32) chipset.potinp &= (uint16_t)~0x4000;
+                else        chipset.potinp |= 0x4000;
             }
         }
 
@@ -1060,6 +1066,24 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
 #endif
+
+        // OMEGA_DUMP_FRAMES=from:to: every frame in that range as vNNNNN.ppm.
+        {
+            static long dfFrom = -2, dfTo;
+            static unsigned long dfLast;
+            if (dfFrom == -2) {
+                const char *e = getenv("OMEGA_DUMP_FRAMES");
+                dfFrom = -1;
+                if (e && sscanf(e, "%ld:%ld", &dfFrom, &dfTo) != 2) dfFrom = -1;
+            }
+            if (dfFrom >= 0 && native_frame_counter != dfLast &&
+                (long)native_frame_counter >= dfFrom && (long)native_frame_counter <= dfTo) {
+                char name[64];
+                dfLast = native_frame_counter;
+                snprintf(name, sizeof name, "v%05lu.ppm", native_frame_counter);
+                native_dump_ppm(name);
+            }
+        }
 
         if (dumpEvery > 0 && (it % dumpEvery) == 0) {
             char name[64];
