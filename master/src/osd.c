@@ -10,7 +10,13 @@
  *
  * The file manager (F11) walks the card from /amiga: a disk image (.adf,
  * .scp, .ipf) goes into DF0 or DF1 or boots, a Kickstart (256/512 KB file) is
- * used, each optionally saved to frank-amiga.ini as the power-on choice.
+ * used, each optionally saved to frank-amiga.ini as the power-on choice; a
+ * hard-disk image (.hdf) becomes the IDE drive, a savestate (.sav) loads.
+ *
+ * The menu (F12): machine (A500/A1200), DF0/DF1 (or eject), hard disk (or
+ * none), Kickstart, memory, reset, savestates (on the card, /amiga/states,
+ * named after the hard disk or DF0's disk), volume, joystick keys, meter,
+ * floppy speed, video standard.
  */
 #include "osd.h"
 
@@ -32,7 +38,7 @@
 #include "usb_amiga.h"
 
 #define COLS 36
-#define ROWS 15
+#define ROWS 19
 #define LIST_ROWS (ROWS - 4)
 /* The file manager: a wide box of single-width characters. */
 #define FM_COLS 76
@@ -156,8 +162,9 @@ void __not_in_flash_func(osd_overlay_row)(uint32_t row, uint32_t *out, uint32_t 
 typedef enum { M_MAIN, M_FILES, M_FM, M_FM_ACTION } mode_t;
 static mode_t mode;
 static int sel, top;
-static int files_target;                   /* T_DF0, T_DF1, T_KICK */
-enum { T_DF0, T_DF1, T_KICK };
+static int files_target;                   /* T_DF0, T_DF1, T_KICK, T_HDF */
+enum { T_DF0, T_DF1, T_KICK, T_HDF };
+static char status[COLS + 1];              /* the menu's last result */
 #define MAX_FILES 256
 #define NAME_MAX_REC 257                   /* a type character and a long file name */
 static char (*files)[NAME_MAX_REC];        /* names, in PSRAM */
@@ -184,7 +191,8 @@ static const char *base(const char *path) {
 
 /* ── File manager (F11) ─────────────────────────────────────────────── */
 /* Entries in `files`: a type character, then the name. */
-enum { E_UP = '^', E_DIR = '/', E_DISK = 'd', E_KICK = 'k', E_OTHER = ' ' };
+enum { E_UP = '^', E_DIR = '/', E_DISK = 'd', E_KICK = 'k', E_HDF = 'h', E_STATE = 's',
+       E_OTHER = ' ' };
 static char fm_dir[256] = "/amiga";        /* without the "0:" drive */
 static int fm_action;
 
@@ -215,6 +223,8 @@ static void fm_scan(void) {
         char type = E_OTHER;
         if (fi.fattrib & AM_DIR) type = E_DIR;
         else if (ends_with(fi.fname, ".adf") || ends_with(fi.fname, ".scp") || ends_with(fi.fname, ".ipf")) type = E_DISK;
+        else if (ends_with(fi.fname, ".hdf")) type = E_HDF;
+        else if (ends_with(fi.fname, ".sav")) type = E_STATE;
         else if (fi.fsize == 262144u || fi.fsize == 524288u) type = E_KICK;
         snprintf(files[nfiles++], NAME_MAX_REC, "%c%s", type, fi.fname);
     }
@@ -245,15 +255,56 @@ static const char *const disk_actions[] = {
 static const char *const kick_actions[] = {
     "Use as Kickstart (reset)", "Use as Kickstart and make it the power-on one", "Cancel",
 };
+static const char *const hdf_actions[] = {
+    "Use as the hard disk (cold start, power-on choice)", "Cancel",
+};
+static const char *const state_actions[] = {
+    "Load this savestate", "Cancel",
+};
+
+static const char *const *fm_actions(void) {
+    switch (files[sel][0]) {
+    case E_DISK: return disk_actions;
+    case E_HDF:  return hdf_actions;
+    case E_STATE: return state_actions;
+    default:     return kick_actions;
+    }
+}
 
 static int fm_action_count(void) {
-    return files[sel][0] == E_DISK ? 5 : 3;
+    switch (files[sel][0]) {
+    case E_DISK: return 5;
+    case E_HDF: case E_STATE: return 2;
+    default: return 3;
+    }
+}
+
+/* A Kickstart chosen: AROS needs its extended ROM (aros-ext.bin next to
+ * it), any other has none. */
+static void set_kick(const char *path) {
+    snprintf(media_config.kick, sizeof media_config.kick, "0:%s", path);
+    media_config.ext[0] = 0;
+    const char *b = base(path);
+    if (strstr(b, "aros") && !strstr(b, "ext")) {
+        char ext[300];
+        snprintf(ext, sizeof ext, "0:%.*saros-ext.bin", (int)(b - path), path);
+        FILINFO fi;
+        if (f_stat(ext, &fi) == FR_OK)
+            snprintf(media_config.ext, sizeof media_config.ext, "%s", ext);
+    }
+}
+
+static void restart(void) {
+    media_boot();
+    sleep_ms(300);
+    stream_start();
 }
 
 static void fm_do(void) {
     char path[400];
     snprintf(path, sizeof path, "%s%s%s", fm_dir, strcmp(fm_dir, "/") ? "/" : "", files[sel] + 1);
-    const bool disk = files[sel][0] == E_DISK;
+    const char type = files[sel][0];
+    const bool disk = type == E_DISK;
     const int a = fm_action;
     if (a == fm_action_count() - 1) {           /* Cancel */
         mode = M_FM;
@@ -261,21 +312,24 @@ static void fm_do(void) {
     }
     visible = false;                           /* show the machine while it loads */
     mode = M_FM;
+    if (type == E_HDF) {
+        media_set_hdf(path);                   /* saved, cold start */
+        sleep_ms(300);
+        stream_start();
+        return;
+    }
+    if (type == E_STATE) {
+        media_state_file(true, path);
+        return;
+    }
     if (disk && a < 2) {
         media_insert(a, path);
         return;
     }
-    if (disk) {
-        snprintf(media_config.df0, sizeof media_config.df0, "0:%s", path);
-    } else {
-        snprintf(media_config.kick, sizeof media_config.kick, "0:%s", path);
-        /* An extended ROM only belongs to AROS. */
-        if (!strstr(path, "aros")) media_config.ext[0] = 0;
-    }
+    if (disk) snprintf(media_config.df0, sizeof media_config.df0, "0:%s", path);
+    else set_kick(path);
     if ((disk && a == 3) || (!disk && a == 1)) media_save_ini();
-    media_boot();
-    sleep_ms(300);
-    stream_start();
+    restart();
 }
 
 static void fm_draw(void) {
@@ -286,7 +340,7 @@ static void fm_draw(void) {
     if (mode == M_FM_ACTION) {
         snprintf(line, sizeof line, " %.70s", files[sel] + 1);
         put(2, line);
-        const char *const *acts = files[sel][0] == E_DISK ? disk_actions : kick_actions;
+        const char *const *acts = fm_actions();
         for (int i = 0; i < fm_action_count(); i++) {
             snprintf(line, sizeof line, "   %s", acts[i]);
             put(4 + i, line);
@@ -299,8 +353,9 @@ static void fm_draw(void) {
         const char *e = files[top + i];
         if (e[0] == E_UP) snprintf(line, sizeof line, "   ..");
         else if (e[0] == E_DIR) snprintf(line, sizeof line, "   %.71s/", e + 1);
-        else snprintf(line, sizeof line, " %s %.72s", e[0] == E_DISK ? "*" : e[0] == E_KICK ? "K" : " ",
-                      e + 1);
+        else snprintf(line, sizeof line, " %s %.72s",
+                      e[0] == E_DISK ? "*" : e[0] == E_KICK ? "K" : e[0] == E_HDF ? "H" :
+                      e[0] == E_STATE ? "S" : " ", e + 1);
         put(2 + i, line);
     }
     if (!nfiles) put(2, "   (empty)");
@@ -309,9 +364,11 @@ static void fm_draw(void) {
              media_config.df0[0] ? base(media_config.df0) : "(empty)",
              media_config.df1[0] ? base(media_config.df1) : "(empty)");
     put(FM_ROWS - 4, line);
-    snprintf(line, sizeof line, " Kick: %.68s", base(media_config.kick));
+    snprintf(line, sizeof line, " Kick: %.30s   HD: %.30s   %s", base(media_config.kick),
+             media_config.hdf[0] ? base(media_config.hdf) : "(none)",
+             media_config.a1200 ? "A1200" : "A500");
     put(FM_ROWS - 3, line);
-    put(FM_ROWS - 1, " Enter: open/choose  Backspace: up  * disk  K Kickstart  F11/Esc: close");
+    put(FM_ROWS - 1, " Enter: open  Bksp: up  * disk  K Kick  H hard disk  S state  F11/Esc: close");
 }
 
 static void fm_key(uint8_t hid) {
@@ -339,7 +396,7 @@ static void fm_key(uint8_t hid) {
         if (!nfiles) break;
         if (files[sel][0] == E_UP) fm_up();
         else if (files[sel][0] == E_DIR) fm_enter(files[sel] + 1);
-        else if (files[sel][0] == E_DISK || files[sel][0] == E_KICK) {
+        else if (files[sel][0] != E_OTHER) {
             mode = M_FM_ACTION;
             fm_action = 0;
         }
@@ -364,22 +421,73 @@ void osd_fm_toggle(void) {
     visible = true;
 }
 
-enum { I_DF0, I_DF1, I_KICK, I_RESET, I_SAVE, I_LOAD, I_VOL, I_JOY, I_METER, I_FLOPPY, I_VIDEO, I_EXIT, I_COUNT };
+enum { I_MACHINE, I_DF0, I_DF1, I_HDF, I_KICK, I_MEM, I_RESET, I_SAVE, I_LOAD, I_VOL, I_JOY,
+       I_METER, I_FLOPPY, I_VIDEO, I_EXIT, I_COUNT };
+
+/* A500 memory: chip / slow KB (Enter applies, cold start). */
+static const uint16_t mem_presets[][2] = {
+    { 512, 0 }, { 512, 512 }, { 1024, 0 }, { 1024, 512 }, { 2048, 0 },
+};
+#define MEM_PRESETS ((int)(sizeof mem_presets / sizeof mem_presets[0]))
+static int mem_pick = -1;                  /* -1: the current setting */
+
+static int mem_current(void) {
+    for (int i = 0; i < MEM_PRESETS; i++)
+        if (mem_presets[i][0] == media_config.chip_kb && mem_presets[i][1] == media_config.slow_kb)
+            return i;
+    return 0;
+}
+
+/* The savestate file: /amiga/states/<hard disk or DF0's disk>.sav */
+static void state_path(char *dst, size_t cap) {
+    const char *src = media_config.hdf[0] ? media_config.hdf : media_config.df0;
+    char name[64];
+    snprintf(name, sizeof name, "%s", src[0] ? base(src) : "state");
+    char *dot = strrchr(name, '.');
+    if (dot && dot != name) *dot = 0;
+    snprintf(dst, cap, "/amiga/states/%s.sav", name);
+}
+
+static void state_do(bool load) {
+    char path[96];
+    state_path(path, sizeof path);
+    if (!load && media_mount()) f_mkdir("0:/amiga/states");
+    const bool ok = media_state_file(load, path);
+    snprintf(status, sizeof status, " %s %.20s %s", load ? "Load" : "Save", base(path),
+             ok ? "ok" : "FAILED");
+}
 
 static void draw(void) {
     char line[COLS + 1];
     for (int r = 0; r < ROWS; r++) put(r, "");
     if (mode == M_MAIN) {
         put(0, "        frank-amiga  (F12)");
+        snprintf(line, sizeof line, " Machine: %s   (Enter: change)",
+                 media_config.a1200 ? "A1200" : "A500");
+        put(2 + I_MACHINE, line);
         snprintf(line, sizeof line, " DF0:  %.28s", media_config.df0[0] ? base(media_config.df0) : "(empty)");
         put(2 + I_DF0, line);
         snprintf(line, sizeof line, " DF1:  %.28s", media_config.df1[0] ? base(media_config.df1) : "(empty)");
         put(2 + I_DF1, line);
+        snprintf(line, sizeof line, " HD:   %.28s", media_config.hdf[0] ? base(media_config.hdf) : "(none)");
+        put(2 + I_HDF, line);
         snprintf(line, sizeof line, " Kick: %.28s", base(media_config.kick));
         put(2 + I_KICK, line);
+        if (media_config.a1200) {
+            put(2 + I_MEM, " Memory: 2 MB chip + 2 MB fast");
+        } else {
+            const int m = mem_pick >= 0 ? mem_pick : mem_current();
+            snprintf(line, sizeof line, " Memory: %u K chip + %u K%s", mem_presets[m][0],
+                     mem_presets[m][1], mem_pick >= 0 && mem_pick != mem_current() ? " (Enter)" : "");
+            put(2 + I_MEM, line);
+        }
         put(2 + I_RESET, " Reset (Ctrl-Amiga-Amiga)");
-        put(2 + I_SAVE, " Save state");
-        put(2 + I_LOAD, " Load state");
+        char sp[96];
+        state_path(sp, sizeof sp);
+        snprintf(line, sizeof line, " Save state  %.23s", base(sp));
+        put(2 + I_SAVE, line);
+        snprintf(line, sizeof line, " Load state  %.23s", base(sp));
+        put(2 + I_LOAD, line);
         snprintf(line, sizeof line, " Volume: %lu/256   (left/right)", (unsigned long)audio_get_volume());
         put(2 + I_VOL, line);
         snprintf(line, sizeof line, " Joystick keys: %s", usb_amiga_joykeys_name(media_config.joykeys));
@@ -391,13 +499,19 @@ static void draw(void) {
         snprintf(line, sizeof line, " Video: %s   (Enter: restart)", media_config.ntsc ? "NTSC 60 Hz" : "PAL 50 Hz");
         put(2 + I_VIDEO, line);
         put(2 + I_EXIT, " Back to the Amiga");
-        put(ROWS - 1, " up/down, Enter, Esc");
+        put(ROWS - 2, status);
+        put(ROWS - 1, " up/down, left/right, Enter, Esc");
         highlight = (uint8_t)(2 + sel);
     } else {
         put(0, files_target == T_KICK ? " Kickstart (/amiga/kick)"
+             : files_target == T_HDF ? " Hard disk (/amiga/hdf)"
              : files_target == T_DF1 ? " Disk for DF1 (/amiga/adf)" : " Disk for DF0 (/amiga/adf)");
         for (int i = 0; i < LIST_ROWS && top + i < nfiles; i++) {
-            snprintf(line, sizeof line, " %.34s", files[top + i]);
+            /* A long name keeps its start and its end (disk numbers). */
+            const char *f = files[top + i];
+            const int len = (int)strlen(f);
+            if (len > 34) snprintf(line, sizeof line, " %.19s..%s", f, f + len - 13);
+            else snprintf(line, sizeof line, " %s", f);
             put(2 + i, line);
         }
         if (!nfiles) put(2, " (no files)");
@@ -409,38 +523,79 @@ static void draw(void) {
 
 static int cmp(const void *a, const void *b) { return strcasecmp(a, b); }
 
+/* The list for DF0/DF1/the hard disk starts with "(eject)" / "(none)". */
+#define NONE_ENTRY "(eject / none)"
+
 static void load_files(const char *dir) {
     nfiles = 0;
+    if (files_target != T_KICK) snprintf(files[nfiles++], NAME_MAX_REC, "%s", NONE_ENTRY);
     if (!media_mount()) return;
     DIR d;
     FILINFO fi;
     if (f_opendir(&d, dir) != FR_OK &&
         (!media_remount() || f_opendir(&d, dir) != FR_OK)) return;
+    const int first = nfiles;
     while (nfiles < MAX_FILES && f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
         if (fi.fattrib & (AM_DIR | AM_HID) || fi.fname[0] == '.') continue;
         snprintf(files[nfiles++], NAME_MAX_REC, "%s", fi.fname);
     }
     f_closedir(&d);
-    qsort(files, (size_t)nfiles, NAME_MAX_REC, cmp);
+    qsort(files + first, (size_t)(nfiles - first), NAME_MAX_REC, cmp);
+}
+
+static const char *target_dir(void) {
+    return files_target == T_KICK ? "/amiga/kick" : files_target == T_HDF ? "/amiga/hdf" : "/amiga/adf";
+}
+
+static int target_item(void) {
+    return files_target == T_KICK ? I_KICK : files_target == T_HDF ? I_HDF :
+           files_target == T_DF1 ? I_DF1 : I_DF0;
 }
 
 static void choose_file(void) {
     if (!nfiles) return;
+    const bool none = files_target != T_KICK && sel == 0;
     char path[400];
-    snprintf(path, sizeof path, "%s/%s", files_target == T_KICK ? "/amiga/kick" : "/amiga/adf", files[sel]);
+    snprintf(path, sizeof path, "%s/%s", target_dir(), files[sel]);
     visible = false;                       /* show the machine while it loads */
     if (files_target == T_KICK) {
-        snprintf(media_config.kick, sizeof media_config.kick, "0:%s", path);
-        /* An extended ROM only belongs to AROS. */
-        if (!strstr(files[sel], "aros")) media_config.ext[0] = 0;
-        media_boot();
+        set_kick(path);
+        restart();
+    } else if (files_target == T_HDF) {
+        media_set_hdf(none ? "none" : path);   /* saved, cold start */
         sleep_ms(300);
         stream_start();
     } else {
-        media_insert(files_target == T_DF1, path);
+        media_insert(files_target == T_DF1, none ? "none" : path);
     }
     mode = M_MAIN;
-    sel = files_target == T_KICK ? I_KICK : files_target == T_DF1 ? I_DF1 : I_DF0;
+    sel = target_item();
+}
+
+/* The Kickstart's version (ROM header word at 12), 0 if unreadable. */
+static unsigned kick_version(const char *path) {
+    FIL f;
+    uint8_t h[16];
+    UINT n = 0;
+    if (f_open(&f, path, FA_READ) != FR_OK) return 0;
+    const bool ok = f_read(&f, h, sizeof h, &n) == FR_OK && n == sizeof h;
+    f_close(&f);
+    return ok ? (unsigned)(h[12] << 8 | h[13]) : 0;
+}
+
+/* A500 <-> A1200 (saved, cold start). An A1200 needs Kickstart 3.x (V39+):
+ * with an older one it gets AROS (/amiga/kick/aros-rom.bin). */
+static void machine_toggle(void) {
+    media_config.a1200 = !media_config.a1200;
+    if (media_config.a1200 && media_mount() && !strstr(media_config.kick, "aros")) {
+        FILINFO fi;
+        if (kick_version(media_config.kick) < 39 &&
+            f_stat("0:/amiga/kick/aros-rom.bin", &fi) == FR_OK)
+            set_kick("/amiga/kick/aros-rom.bin");
+    }
+    media_save_ini();
+    visible = false;
+    restart();
 }
 
 void osd_key(uint8_t hid, bool down) {
@@ -467,27 +622,45 @@ void osd_key(uint8_t hid, bool down) {
         } else if (mode == M_MAIN && sel == I_JOY) {
             const int n = JOYKEYS_COUNT, d = hid == 0x4F ? 1 : n - 1;
             media_config.joykeys = (uint8_t)((media_config.joykeys + d) % n);
+        } else if (mode == M_MAIN && sel == I_MEM && !media_config.a1200) {
+            const int m = mem_pick >= 0 ? mem_pick : mem_current();
+            mem_pick = (m + (hid == 0x4F ? 1 : MEM_PRESETS - 1)) % MEM_PRESETS;
         }
         break;
     case 0x29:                                                  /* Esc */
         if (mode == M_FILES) {
             mode = M_MAIN;
-            sel = files_target == T_KICK ? I_KICK : files_target == T_DF1 ? I_DF1 : I_DF0;
+            sel = target_item();
         }
         else visible = false;
         break;
     case 0x28: case 0x58:                                       /* Enter */
         if (mode == M_FILES) { choose_file(); break; }
         switch (sel) {
-        case I_DF0: case I_DF1: case I_KICK:
-            files_target = sel == I_KICK ? T_KICK : sel == I_DF1 ? T_DF1 : T_DF0;
-            load_files(files_target == T_KICK ? "0:/amiga/kick" : "0:/amiga/adf");
+        case I_MACHINE: machine_toggle(); break;
+        case I_DF0: case I_DF1: case I_KICK: case I_HDF:
+            files_target = sel == I_KICK ? T_KICK : sel == I_HDF ? T_HDF : sel == I_DF1 ? T_DF1 : T_DF0;
+            {
+                char dir[32];
+                snprintf(dir, sizeof dir, "0:%s", target_dir());
+                load_files(dir);
+            }
             mode = M_FILES;
             sel = top = 0;
             break;
+        case I_MEM:
+            if (!media_config.a1200 && mem_pick >= 0 && mem_pick != mem_current()) {
+                media_config.chip_kb = mem_presets[mem_pick][0];
+                media_config.slow_kb = mem_presets[mem_pick][1];
+                mem_pick = -1;
+                media_save_ini();
+                visible = false;
+                restart();
+            }
+            break;
         case I_RESET: stream_input(LINK_EV_RESET, 0, 0, 0); visible = false; break;
-        case I_SAVE: media_state(false); visible = false; break;
-        case I_LOAD: media_state(true); visible = false; break;
+        case I_SAVE: state_do(false); break;
+        case I_LOAD: state_do(true); visible = false; break;
         case I_METER: osd_meter_set(!meter_on); media_config.meter = meter_on; break;
         case I_FLOPPY: media_set_floppy(!media_config.floppy_real); break;
         case I_VIDEO: media_set_standard(!media_config.ntsc); break;
@@ -512,6 +685,8 @@ void osd_toggle(void) {
         layout(ROWS, COLS, 2);
         mode = M_MAIN;
         sel = 0;
+        mem_pick = -1;
+        status[0] = 0;
         draw();
     }
 }

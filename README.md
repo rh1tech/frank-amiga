@@ -50,12 +50,18 @@ into the ADF file on the card about a second later.
 
 ## Controls
 
-- USB keyboard and mouse on the master's USB port. F11 opens the file
-  manager: walk the card, put a disk image (.adf/.scp/.ipf, marked `*`) into DF0
-  or DF1 or boot from it, pick a Kickstart (`K`), and optionally make the
-  choice the power-on one (written to frank-amiga.ini). F12 opens the menu:
-  DF0/DF1 disk browser, Kickstart, reset, save/load state, volume, keyboard
-  joystick, floppy speed. The Amiga's Help key is on Insert.
+- USB keyboard and mouse on the master's USB port (a hub for both). F11
+  opens the file manager: walk the card, put a disk image (.adf/.scp/.ipf,
+  marked `*`) into DF0 or DF1 or boot from it, pick a Kickstart (`K`), and
+  optionally make the choice the power-on one (written to frank-amiga.ini);
+  a hard-disk image (`H`, .hdf with an RDB) becomes the IDE drive, a
+  savestate (`S`, .sav) loads. F12 opens the menu: machine (A500/A1200;
+  an A1200 with a pre-3.0 Kickstart gets AROS), DF0/DF1 (`/amiga/adf`, or
+  eject), hard disk (`/amiga/hdf`, or none), Kickstart (`/amiga/kick`; AROS
+  takes `aros-ext.bin` with it), A500 memory, reset, save/load state (on the
+  card, `/amiga/states/<hard disk or DF0's disk>.sav`), volume, keyboard
+  joystick, performance meter, floppy speed, PAL/NTSC. A floppy in DF0 boots
+  before the hard disk. The Amiga's Help key is on Insert.
 - Joysticks: USB gamepad 1 is the joystick in port 2 (games), gamepad 2 the
   one in port 1; d-pad or left stick, A fire, B second button. Without a pad,
   `joykeys` makes the arrows (Right Ctrl/Alt fire) or the numpad (0/. fire)
