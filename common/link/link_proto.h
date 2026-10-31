@@ -85,7 +85,12 @@ enum {
      *            from the master */
     LINK_OP_HDFREQ       = 0x0084,
     LINK_OP_HDFDATA      = 0x0086,
+    /* POKE: arg0 = Amiga address, arg1 = byte to write, or LINK_POKE_READ
+     * to only read; the ack's arg0 = the byte there afterwards. Done
+     * between the CPU's instructions (a game's variables, for testing). */
+    LINK_OP_POKE         = 0x0088,
 };
+#define LINK_POKE_READ 0x100u
 #define LINK_HDF_BLOCK 4096u
 #define LINK_DISK_TRACKS 160u
 #define LINK_TRACK_BYTES (11u * 512u)

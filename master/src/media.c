@@ -409,6 +409,12 @@ bool media_state(bool load) {
     return ctrl(LINK_OP_STATE, load ? 1u : 0u, 0);
 }
 
+int media_poke(uint32_t addr, int value) {
+    if (!ctrl(LINK_OP_POKE, addr, value < 0 ? LINK_POKE_READ : (uint32_t)value & 0xFFu))
+        return -1;
+    return (int)(link_rx_hdr(sess)->arg0 & 0xFFu);
+}
+
 /* Decoded flux tracks, cached in master PSRAM (16 KB slots, 2.6 MB a
  * drive): revisits are instant. The rest of the disk is decoded in the
  * background, from the last track asked for on, so most requests find

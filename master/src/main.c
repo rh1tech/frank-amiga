@@ -263,6 +263,15 @@ static void cmd_key(int argc, char **argv) {
 }
 
 /* state save|load: the slave's savestate. */
+/* poke <hex addr> [hex byte]...: write bytes from addr on (none: read one). */
+static void cmd_poke(int argc, char **argv) {
+    if (argc < 2) return;
+    uint32_t a = (uint32_t)strtoul(argv[1], NULL, 16);
+    if (argc == 2) { printf("%06lx: %02x\n", (unsigned long)a, media_poke(a, -1)); return; }
+    for (int i = 2; i < argc; i++, a++)
+        printf("%06lx: %02x\n", (unsigned long)a, media_poke(a, (int)strtoul(argv[i], NULL, 16)));
+}
+
 static void cmd_state(int argc, char **argv) {
     const bool load = argc > 1 && !strcmp(argv[1], "load");
     if (argc < 2 || (!load && strcmp(argv[1], "save"))) return;
@@ -510,6 +519,7 @@ static const console_cmd_t cmds[] = {
     { "type",   cmd_type,   "type <text>: type into the Amiga (\\n = Return)" },
     { "key",    cmd_key,    "key <hex> [up|down|tap]: Amiga raw keycode" },
     { "mouse",  cmd_mouse,  "mouse <dx> <dy> [buttons]" },
+    { "poke",   cmd_poke,   "poke <hex addr> [hex byte]...: Amiga memory (testing)" },
     { "state",  cmd_state,  "state save|load: savestate (slave PSRAM)" },
     { "sdrm",   cmd_sdrm,   "sdrm <path>: bench, delete a file from the card" },
     { "sdhold", cmd_sdhold, "sdhold: bench, pause flux decoding until the next sdput" },

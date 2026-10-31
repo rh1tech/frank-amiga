@@ -25,6 +25,7 @@
 #include "host_link.h"
 #include "link_proto.h"
 #include "../omega/Floppy.h"
+#include "Memory.h"
 #include "hdf.h"
 
 #define REC_MAGIC 0x55504c44u   /* "UPLD" */
@@ -213,6 +214,13 @@ bool upload_handle(link_session_t *s, uint16_t op) {
                         h->arg1 < LINK_DISK_TRACKS;
         link_s_send_ctrl(s, LINK_OP_DOWNLOAD | 1, ok, h->arg1, NULL, 0);
         if (ok) link_s_bulk_send(s, base + h->arg1 * LINK_TRACK_BYTES, LINK_TRACK_BYTES);
+        return true;
+    }
+    case LINK_OP_POKE: {
+        const uint32_t a = h->arg0 & 0xFFFFFFu;
+        if (!(h->arg1 & LINK_POKE_READ))
+            cpu_wr8(a, h->arg1 & 0xFFu);
+        link_s_send_ctrl(s, LINK_OP_POKE | 1, cpu_rd8(a) & 0xFFu, 0, NULL, 0);
         return true;
     }
     case LINK_OP_STATE:

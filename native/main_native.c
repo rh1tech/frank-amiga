@@ -505,14 +505,41 @@ int main(int argc, char **argv) {
             }
         }
 #endif
-        {   // frank-amiga: OMEGA_DUMP_AT=<frame> writes chip RAM to chip.bin then.
-            static long dat = -2;
-            if (dat == -2) { const char *e = getenv("OMEGA_DUMP_AT"); dat = e ? atol(e) : -1; }
+        {   // frank-amiga: OMEGA_POKE=<frame>:<addr>:<byte>[,...] (hex address and
+            // value) writes Amiga memory at that frame: a game's variables.
+            static const char *pk;
+            static int pkRead;
+            if (!pkRead) { pkRead = 1; pk = getenv("OMEGA_POKE"); }
+            while (pk && *pk) {
+                char *e;
+                const unsigned long fr = strtoul(pk, &e, 10);
+                if (*e != ':' || native_frame_counter < fr) break;
+                const unsigned long addr = strtoul(e + 1, &e, 16);
+                const unsigned long val = *e == ':' ? strtoul(e + 1, &e, 16) : 0;
+                if (addr < 0x1000000ul) low16Meg[addr] = (uint8_t)val;
+                printf("POKE f%lu %06lx = %02lx\n", native_frame_counter, addr, val);
+                pk = *e == ',' ? e + 1 : e;
+            }
+        }
+        {   // frank-amiga: OMEGA_DUMP_AT=<frame>[,<frame>...] writes the low 4 MB
+            // (chip and an A1200's fast RAM) to chip.bin, chip_<frame>.bin for a list.
+            static const char *dl;
+            static int dlRead, dlList;
+            static long dat = -1;
+            if (!dlRead) {
+                dlRead = 1;
+                dl = getenv("OMEGA_DUMP_AT");
+                dlList = dl && strchr(dl, ',');
+                if (dl) dat = strtol(dl, (char **)&dl, 10);
+            }
             if (dat >= 0 && (long)native_frame_counter == dat) {
-                FILE *f = fopen("chip.bin", "wb");
+                char name[32];
+                if (dlList) snprintf(name, sizeof name, "chip_%ld.bin", dat);
+                else snprintf(name, sizeof name, "chip.bin");
+                FILE *f = fopen(name, "wb");
                 if (f) { fwrite(low16Meg, 1, 0x400000, f); fclose(f); }
-                printf("DUMP f%lu chip.bin\n", native_frame_counter);
-                dat = -1;
+                printf("DUMP f%lu %s\n", native_frame_counter, name);
+                dat = dl && *dl == ',' ? strtol(dl + 1, (char **)&dl, 10) : -1;
             }
         }
         {   // frank-amiga: OMEGA_REGS_AT=<frame> prints the display registers then.

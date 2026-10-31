@@ -47,6 +47,9 @@ bool media_insert(int drive, const char *path);
 /* Savestate on the slave (PSRAM, this firmware build only): save or load
  * at its next frame end. */
 bool media_state(bool load);
+/* A byte of Amiga memory: written (value >= 0) and read back, or only read
+ * (value < 0); -1 if the slave did not answer. */
+int media_poke(uint32_t addr, int value);
 /* Bench: a flux image's track as MFM into master PSRAM 0x100000; bytes. */
 uint32_t media_scp_raw(int drive, int track);
 /* Bench: stop decoding flux tracks into the cache until the next sdput. */
