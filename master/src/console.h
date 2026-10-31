@@ -17,5 +17,7 @@ void console_run(const console_cmd_t *cmds, void (*idle)(void));
 /* Moves received characters into the console's buffer. Long jobs (the
  * stream's chunk bursts) call it between steps: the UART holds only 32. */
 void console_rx_poll(void);
+/* Runs the commands received so far, without waiting (from a modal loop). */
+void console_service(void);
 
 #endif

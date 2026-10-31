@@ -15,6 +15,9 @@
 #include "hardware/gpio.h"
 #include "link_pins.h"
 #include "osd.h"
+#ifndef FRANK_NATIVE_BOARD
+#include "ui/vga.h"
+#endif
 #include <string.h>
 
 #define AMIGA_SOURCE_WIDTH 640u
@@ -491,6 +494,10 @@ void SCAN_FUNC(denise_frame_start)(uint32_t frame) {
 }
 
 void SCAN_FUNC(denise_row)(uint32_t row, uint32_t field, uint32_t *out, uint32_t width) {
+#ifndef FRANK_NATIVE_BOARD
+    if (vga_ui_row(row, out, width))      // frank-amiga: the menu (ui/vga.c)
+        return;
+#endif
     const int frame = field < 2u ? (int)field : active_frame;
     const uint32_t y = row - image_y0 + image_skip;
     if (row < image_y0 || y >= AMIGA_SOURCE_HEIGHT) {
@@ -508,6 +515,12 @@ void SCAN_FUNC(denise_row)(uint32_t row, uint32_t field, uint32_t *out, uint32_t
 // buffer, cleared there.
 void *denise_frames_scratch(void) {
     return sram_frames[0];
+}
+
+// The frame on screen: the menu draws there (ui/vga.c), the Amiga being
+// frozen and drawing only into the other.
+uint8_t *denise_frames_front(void) {
+    return source_frames[active_frame];
 }
 
 void denise_frames_init(void *records) {

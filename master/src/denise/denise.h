@@ -12,6 +12,9 @@
 /* The message ring core 1 renders from (denise_c1.c). Single producer
  * (stream.c on core 0), single consumer (core 1). */
 uint32_t denise_ring_space(void);
+/* frank-amiga: core 1 has rendered everything queued (the menus wait for
+ * it before they borrow the frame on screen). */
+bool denise_ring_empty(void);
 void denise_ring_put(const uint32_t *words, uint32_t count);
 
 /* Core 1 entry, after video_start(): never returns. */

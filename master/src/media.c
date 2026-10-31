@@ -45,6 +45,8 @@ static link_session_t *sess;
 static FATFS fs;
 static bool mounted;
 static uint8_t buf[LINK_UPLOAD_CHUNK] __attribute__((aligned(4)));
+static bool paused;              /* media_pause(): the slave is frozen already */
+static bool in_menu, booted_in_menu;
 
 media_config_t media_config;
 
@@ -292,6 +294,8 @@ bool media_set_hdf(const char *path) {
 
 bool media_boot(void) {
     if (!media_config.kick[0]) return false;
+    paused = false;                  /* a fresh slave is not frozen */
+    if (in_menu) booted_in_menu = true;
     stream_stop();
     bool ok = media_upload(LINK_UP_ROM, media_config.kick);
     if (ok && media_config.ext[0]) ok = media_upload(LINK_UP_EXT, media_config.ext);
@@ -421,6 +425,7 @@ static bool state_info(link_state_info_t *i) {
 }
 
 static bool state_freeze(link_state_info_t *i) {
+    if (paused) return state_info(i) && i->frozen;
     if (!ctrl(LINK_OP_STATE, 2, 0)) return false;
     for (int t = 0; t < 2000; t++) {            /* up to 10 s */
         if (state_info(i) && i->frozen) {
@@ -443,7 +448,7 @@ bool media_state_file(bool load, const char *path) {
         printf("state: cannot open %s\n", p);
         return false;
     }
-    stream_stop();
+    if (!paused) stream_stop();
     const uint64_t t0 = time_us_64();
     link_state_info_t now, file;
     bool ok = state_freeze(&now);
@@ -483,14 +488,36 @@ bool media_state_file(bool load, const char *path) {
     f_close(&f);
     /* A failed load leaves a half-written machine: resume it as restored
      * anyway (the display starts afresh), and say so. */
-    const bool thawed = ctrl(LINK_OP_STATE, load ? 4 : 3, 0);
-    stream_start();
+    /* Paused (a menu): media_resume() thaws, and redraws in any case. */
+    const bool thawed = paused || ctrl(LINK_OP_STATE, load ? 4 : 3, 0);
+    if (!paused) stream_start();
     uint32_t total = 0;
     for (uint32_t r = 0; r < LINK_STATE_REGIONS; r++) total += now.len[r];
     printf("state: %s %s (%lu KB) %s in %lu ms\n", load ? "loaded from" : "saved to", p,
            (unsigned long)(total >> 10), ok && thawed ? "ok" : "FAILED",
            (unsigned long)((time_us_64() - t0) / 1000u));
     return ok && thawed;
+}
+
+/* The menus: the machine stops between two instructions while they are
+ * open, and starts again with its display redrawn (thaw "restored"). */
+bool media_pause(void) {
+    in_menu = true;
+    booted_in_menu = false;
+    stream_stop();
+    link_state_info_t i;
+    paused = false;
+    paused = state_freeze(&i);
+    if (!paused) printf("media: the slave did not stop for the menu\n");
+    return paused;
+}
+
+void media_resume(void) {
+    if (booted_in_menu) sleep_ms(300);   /* the slave restarted: let it come up */
+    else ctrl(LINK_OP_STATE, 4, 0);
+    paused = false;
+    in_menu = booted_in_menu = false;
+    stream_start();
 }
 
 int media_poke(uint32_t addr, int value) {

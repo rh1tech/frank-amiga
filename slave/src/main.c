@@ -248,8 +248,11 @@ volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
 #ifdef FRANK_PROF
-#define PROF_RING 16u
-volatile uint32_t prof_ring[PROF_RING][13], prof_ring_pos;
+/* In PSRAM (the boot opcode table's area, unused once running): SRAM is
+ * spoken for. SWD reads it there (0x11790000). */
+#define PROF_RING 40u
+#define prof_ring ((volatile uint32_t (*)[13])(0x11000000u + 0x790000u))
+volatile uint32_t prof_ring_pos;
 extern volatile uint32_t prof_c0_dma, prof_mfm_cyc_sum, prof_blit_cyc_sum;
 #endif
 

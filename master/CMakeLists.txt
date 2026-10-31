@@ -32,6 +32,15 @@ add_executable(frank-amiga-master
     src/scp.c
     src/ipf.c
     src/osd.c
+    src/ui/menu.c
+    src/ui/vga.c
+    src/ui/ui_font.c
+    src/ui/ui_gfx.c
+    src/ui/ui_render.c
+    src/ui/ui_nav.c
+    src/ui/ui_dialog.c
+    src/ui/ui_browser.c
+    src/ui/ui_tree.c
     src/usb_amiga.c
     src/denise/denise_c1.c
     src/denise/denise_frames.c

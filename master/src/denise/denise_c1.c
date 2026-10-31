@@ -55,6 +55,10 @@ volatile uint32_t denise_msg_count[16], denise_msg_words[16];
 #endif
 volatile uint32_t denise_audio_lines, denise_audio_long;
 
+bool denise_ring_empty(void) {
+    return ringFill(ring_head, __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE)) == 0;
+}
+
 uint32_t denise_ring_space(void) {
     return RING_WORDS - ringFill(ring_head, __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE));
 }

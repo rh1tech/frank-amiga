@@ -51,6 +51,9 @@ void denise_frames_init(void *records);
 // SRAM scratch (a frame buffer) for boot-time use before denise_frames_init().
 void *denise_frames_scratch(void);
 
+// The frame buffer on screen (the menu's surface while it is open).
+uint8_t *denise_frames_front(void);
+
 // Image rows of the direct frame (256 PAL).
 int dvi_display_direct_height(void);
 // True while a finished frame waits for the next display frame boundary.

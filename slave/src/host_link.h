@@ -41,6 +41,8 @@ extern volatile uint32_t host_emu_tenths_ms;
 bool host_events_drain(void);
 bool host_events_drain_batch(uint32_t budget);
 extern volatile uint32_t host_evq_waits, host_evq_wait_us;
+/* Frozen for the master: the stream ring is dropped when full (host_link.c). */
+extern volatile bool host_drop_output;
 
 /* Called once per emulated frame, after it is queued: pacing hook. */
 void host_frame_paced(void);

@@ -89,9 +89,40 @@ static int console_getc(uint32_t timeout_us) {
     return PICO_ERROR_TIMEOUT;
 }
 
+static const console_cmd_t *the_cmds;
+static char line[LINE_MAX];
+static size_t line_n;
+
+/* One received character into the line; a complete line runs. */
+static void console_char(int ch) {
+    if (ch == '\r' || ch == '\n') {
+        line[line_n] = 0;
+        printf("\n");
+        const size_t n = line_n;
+        line_n = 0;
+        if (n) run_line(the_cmds, line);
+        printf("> ");
+    } else if ((ch == 8 || ch == 127) && line_n) {
+        line_n--;
+    } else if (ch >= 32 && line_n < LINE_MAX - 1) {
+        line[line_n++] = (char)ch;
+    }
+}
+
+/* frank-amiga: the characters received so far, without waiting (a modal
+ * screen's own loop, ui/menu.c, keeps the console going so). A command
+ * that runs from here must not call this again. */
+void console_service(void) {
+    static bool busy;
+    if (!the_cmds || busy) return;
+    busy = true;
+    for (int ch; (ch = console_getc(0)) != PICO_ERROR_TIMEOUT; )
+        console_char(ch);
+    busy = false;
+}
+
 void console_run(const console_cmd_t *cmds, void (*idle)(void)) {
-    char line[LINE_MAX];
-    size_t n = 0;
+    the_cmds = cmds;
     printf("> ");
     for (;;) {
         const int ch = console_getc(1000);
@@ -99,16 +130,6 @@ void console_run(const console_cmd_t *cmds, void (*idle)(void)) {
             if (idle) idle();
             continue;
         }
-        if (ch == '\r' || ch == '\n') {
-            line[n] = 0;
-            printf("\n");
-            if (n) run_line(cmds, line);
-            n = 0;
-            printf("> ");
-        } else if ((ch == 8 || ch == 127) && n) {
-            n--;
-        } else if (ch >= 32 && n < LINE_MAX - 1) {
-            line[n++] = (char)ch;
-        }
+        console_char(ch);
     }
 }

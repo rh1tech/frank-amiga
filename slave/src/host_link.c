@@ -167,6 +167,18 @@ HostRun host_run = { run_stage, 0, 0, ~0u };
 // so a stale copy under-states the room and is safe; the shared variable is
 // read again only when the copy says the ring might be full.
 static uint32_t tail_seen;
+// frank-amiga: set while the machine is frozen for the master (savestates,
+// the menus): the master does not read the stream then, so a full ring is
+// dropped instead of waited on (the display is resent afterwards). Waiting
+// blocked core 1, the link's own core, for good.
+volatile bool host_drop_output;
+
+static void __attribute__((noinline)) ringDrop(void) {
+    __atomic_store_n(&ring_tail, __atomic_load_n(&ring_head, __ATOMIC_ACQUIRE),
+                     __ATOMIC_RELEASE);
+    host_frame_marks_clear();
+}
+
 static inline void ringWaitRoom(uint32_t head, uint32_t count) {
     if (ringFill(head, tail_seen) + count <= RING_WORDS)
         return;
@@ -175,6 +187,8 @@ static inline void ringWaitRoom(uint32_t head, uint32_t count) {
     const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
 #endif
     do {
+        if (host_drop_output)
+            ringDrop();
         tail_seen = __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE);
     } while (ringFill(head, tail_seen) + count > RING_WORDS);
 #ifdef DMA_SLOT_STATS

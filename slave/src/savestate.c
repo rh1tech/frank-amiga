@@ -27,6 +27,7 @@
 #include "Memory.h"
 #include "link_proto.h"
 #include "hardware/sync.h"
+#include "upload.h"
 
 extern uint8_t __emu_data_start__[], __emu_data_end__[];
 extern uint8_t __emu_bss_start__[], __emu_bss_end__[];
@@ -65,12 +66,16 @@ void savestate_request(int load, int slot) {
  * an A1200's CPU is mostly inside an instruction, waiting for the chipset. */
 void savestate_freeze(void) {
     thaw = 0;
+    host_drop_output = true;
     req = 2;
 #ifdef FRANK_PARALLEL
     par_stop_between = 1;
 #endif
 }
-void savestate_thaw(bool restored) { thaw = restored ? 2 : 1; }
+void savestate_thaw(bool restored) {
+    host_drop_output = false;
+    thaw = restored ? 2 : 1;
+}
 
 #if OMEGA_FAST_RAM
 extern uint32_t fast_ram_size;
@@ -175,8 +180,10 @@ bool savestate_requested(void) { return req == 0 || req == 1; }
 static void freeze_until_thawed(void) {
     frozen = 1;
     __dmb();
+    /* An upload while frozen (a disk changed in the master's menu) holds
+     * core 0 too: answer it from here. */
     while (!thaw)
-        tight_loop_contents();
+        upload_core0_hold();
     frozen = 0;
     if (thaw == 2) {
         host_state_restored();

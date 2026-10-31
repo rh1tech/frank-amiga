@@ -29,6 +29,7 @@
 #include "ff.h"
 #include "media.h"
 #include "osd.h"
+#include "ui/menu.h"
 #include "usb_amiga.h"
 #include "usb/usbhid.h"
 #include "audio/audio.h"
@@ -482,6 +483,7 @@ static void main_poll(void) {
         input_key(tap_code, true))
         tap_release_us = 0;
     if (amiga_running) {
+        menu_poll();                 /* F12 / F11: modal, returns when closed */
         usb_amiga_poll();
         input_poll();
         /* While chunks come full the slave has more queued: take several in
