@@ -395,6 +395,7 @@ static void leave_dir(void) {
 static void show(const char *what) {
     snprintf(status, sizeof status, "%s", what);
     draw_info();
+    vga_ui_present();      /* before the work it announces */
 }
 
 /* Enter on a file: what it is decides. True when the Amiga got it (the

@@ -23,8 +23,10 @@
 
 typedef enum { VGA_MODE_AMIGA = 0, VGA_MODE_UI } vga_mode_t;
 
-/* The surface: one byte (a ui_color_t) a pixel, VGA_UI_W per row. */
+/* The surface: one byte (a ui_color_t) a pixel, VGA_UI_W per row. It is
+ * off screen; vga_ui_present() shows what was drawn, at the next frame. */
 extern uint8_t *vga_ui_fb;
+void vga_ui_present(void);
 
 void vga_set_mode(vga_mode_t mode);
 vga_mode_t vga_get_mode(void);

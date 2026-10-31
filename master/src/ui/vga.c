@@ -9,12 +9,18 @@
  */
 #include "vga.h"
 
+#include <string.h>
+
 #include "pico/stdlib.h"
 
 #include "denise/denise_frames.h"
 #include "video/hstx_video.h"
 
-uint8_t *vga_ui_fb;
+uint8_t *vga_ui_fb;          /* the one drawn into: not on screen */
+static uint8_t *ui_front;    /* the one on screen */
+static uint8_t *volatile ui_next;   /* to show from the next frame's top */
+
+#define UI_BYTES (VGA_UI_W * VGA_UI_H)
 
 static uint32_t palette[16] = {   /* RAM: read in the scanout interrupt */
     0xAAAAAA,   /* C_BG        WB grey (pen 0) */
@@ -47,7 +53,13 @@ vga_mode_t vga_get_mode(void) { return mode; }
 void vga_set_mode(vga_mode_t m) {
     if (m == mode) return;
     if (m == VGA_MODE_UI) {
-        vga_ui_fb = denise_frames_front();
+        /* Both Amiga frames are the menu's while it is open: it draws
+         * into the one hidden and shows it whole (vga_ui_present()), so
+         * no half-drawn picture is ever on screen. The Amiga's picture
+         * stays up until the menu's first is ready. */
+        ui_front = denise_frames_front();
+        vga_ui_fb = denise_frames_back();
+        ui_next = NULL;
         surf_skip = video_rows() < VGA_UI_H ? (VGA_UI_H - video_rows()) / 2u : 0u;
         blank = false;
     } else {
@@ -57,6 +69,15 @@ void vga_set_mode(vga_mode_t m) {
     mode = m;
 }
 
+void vga_ui_present(void) {
+    if (mode != VGA_MODE_UI || memcmp(vga_ui_fb, ui_front, UI_BYTES) == 0) return;
+    ui_next = vga_ui_fb;
+    for (int t = 0; ui_next && t < 100; t++) sleep_ms(1);   /* a frame at most */
+    if (ui_next) { ui_front = ui_next; ui_next = NULL; }    /* no scanout? */
+    vga_ui_fb = denise_frames_other(ui_front);
+    memcpy(vga_ui_fb, ui_front, UI_BYTES);   /* go on drawing over the same */
+}
+
 bool __not_in_flash_func(vga_ui_row)(uint32_t row, uint32_t *out, uint32_t width) {
     if (mode != VGA_MODE_UI) {
         if (!blank) return false;
@@ -64,12 +85,13 @@ bool __not_in_flash_func(vga_ui_row)(uint32_t row, uint32_t *out, uint32_t width
         for (uint32_t x = 0; x < width; x++) out[x] = 0;
         return true;
     }
+    if (row == 0 && ui_next) { ui_front = ui_next; ui_next = NULL; }
     const uint32_t y = row + surf_skip;
     if (y >= VGA_UI_H) {
         for (uint32_t x = 0; x < width; x++) out[x] = palette[0];
         return true;
     }
-    const uint8_t *src = vga_ui_fb + y * VGA_UI_W;
+    const uint8_t *src = ui_front + y * VGA_UI_W;
     const uint32_t n = width < VGA_UI_W ? width : VGA_UI_W;
     for (uint32_t x = 0; x < n; x++) out[x] = palette[src[x] & 15u];
     for (uint32_t x = n; x < width; x++) out[x] = palette[0];

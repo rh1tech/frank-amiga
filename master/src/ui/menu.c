@@ -117,6 +117,7 @@ static void usb_keys(void) {
 }
 
 int menu_wait_key_timeout(const unsigned ms) {
+    vga_ui_present();      /* what was drawn before waiting */
     const absolute_time_t deadline = make_timeout_time_ms(ms);
     for (;;) {
         usb_keys();

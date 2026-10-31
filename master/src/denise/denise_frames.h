@@ -53,6 +53,8 @@ void *denise_frames_scratch(void);
 
 // The frame buffer on screen (the menu's surface while it is open).
 uint8_t *denise_frames_front(void);
+uint8_t *denise_frames_back(void);
+uint8_t *denise_frames_other(const uint8_t *frame);
 
 // Image rows of the direct frame (256 PAL).
 int dvi_display_direct_height(void);

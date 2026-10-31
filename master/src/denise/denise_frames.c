@@ -523,6 +523,15 @@ uint8_t *denise_frames_front(void) {
     return source_frames[active_frame];
 }
 
+// The other frame buffer: the menu's second surface.
+uint8_t *denise_frames_back(void) {
+    return source_frames[active_frame ^ 1];
+}
+
+uint8_t *denise_frames_other(const uint8_t *frame) {
+    return frame == source_frames[0] ? source_frames[1] : source_frames[0];
+}
+
 void denise_frames_init(void *records) {
     frame_records = (dvi_indexed_frame_t *)records;
     for (uint i = 0; i < 16u; ++i)

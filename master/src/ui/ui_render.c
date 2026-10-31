@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "ui_nav.h"
+#include "vga.h"
 
 ui_layout_t LY;
 
@@ -322,4 +323,5 @@ void ui_flush_dirty(void) {
     draw_right();
     draw_status();
     s_dirty = 0;
+    vga_ui_present();
 }
