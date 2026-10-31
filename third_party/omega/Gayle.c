@@ -135,12 +135,32 @@ int gayleInterruptPending(void) {
 volatile int gayleIntreqPending;
 volatile uint32_t gayleIrqsRaised, gayleIrqsTaken;
 
+#ifndef PICO_BUILD
+#include <stdio.h>
+#include <stdlib.h>
+// frank-amiga native: OMEGA_IDE_LOG=1 prints the IDE register writes (and
+// how many register reads came between them) with the frame.
+static long ideLogReads;
+static int ideLogOn(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("OMEGA_IDE_LOG") != NULL;
+    return on;
+}
+#endif
+
 static void gayleUpdateInterrupt(void) {
     static int line;
     const int now = gayleIdeLine();
     if (now && !line)
         gayleIrq |= GAYLE_IRQ_IDE;
     line = now;
+#ifndef PICO_BUILD
+    if (ideLogOn()) {
+        extern unsigned long native_frame_counter;
+        printf("IDE vbl %lu line %d irq %02x intena %02x%s\n", native_frame_counter, now,
+               gayleIrq, gayleIntena, gayleInterruptPending() ? " -> INT2" : "");
+    }
+#endif
     if (gayleInterruptPending()) {
 #if defined(FRANK_PARALLEL) || defined(FRANK_NATIVE_BOARD)
         gayleIrqsRaised++;
@@ -449,7 +469,11 @@ static void ataWriteData(uint16_t value) {
         ataSectorDone();
 }
 
+
 static uint8_t ataReadRegister(int control, unsigned reg) {
+#ifndef PICO_BUILD
+    ideLogReads++;
+#endif
     if (control) {
         if (reg == 6)                   // alternate status
             return ataSlave() ? 0 : ata.status;
@@ -472,7 +496,16 @@ static uint8_t ataReadRegister(int control, unsigned reg) {
     }
 }
 
+
 static void ataWriteRegister(int control, unsigned reg, uint8_t value) {
+#ifndef PICO_BUILD
+    if (ideLogOn()) {
+        extern unsigned long native_frame_counter;
+        printf("IDE vbl %lu %s%u = %02x (%ld reads)\n", native_frame_counter,
+               control ? "ctl" : "reg", reg, value, ideLogReads);
+        ideLogReads = 0;
+    }
+#endif
     if (control) {
         if (reg != 6)
             return;
@@ -551,8 +584,15 @@ static void gayleWriteByte(unsigned int address, uint8_t value) {
     case 0xDA8000u: gayleStatus = value & 0x7Fu; break;
     case 0xDA9000u:
         gayleIrq = (uint8_t)((gayleIrq & value) | (value & 0x03u));
+        gayleUpdateInterrupt();
         break;
-    case 0xDAA000u: gayleIntena = value; break;
+    case 0xDAA000u:
+        // frank-amiga: a pending IRQ bit raises INT2 as soon as it is
+        // enabled (AROS's ata.device enables it after its first command
+        // completed; the lost interrupt cost a ~22 s timeout at boot).
+        gayleIntena = value;
+        gayleUpdateInterrupt();
+        break;
     case 0xDAB000u: gayleConfig = value; break;
     case 0xDE1000u:
         if ((address & ~1u) == 0xDE1000u)
