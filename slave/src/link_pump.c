@@ -528,7 +528,8 @@ static bool __not_in_flash_func(par_cpu_step)(void) {
         __dmb();
     }
     const int32_t room =
-        (int32_t)(par_dma_slot + PAR_LEAD_SLOTS - par_cpu_base);
+        (int32_t)(par_dma_slot + (omegaAga ? PAR_LEAD_SLOTS_AGA : PAR_LEAD_SLOTS) -
+                  par_cpu_base);
     if (room <= 0)
         return false;
     int budget = room << omegaCpuShift;

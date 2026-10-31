@@ -32,6 +32,9 @@
 #include <stdint.h>
 
 #define PAR_LEAD_SLOTS 128u    /* the CPU's lead over the chipset */
+#ifndef PAR_LEAD_SLOTS_AGA
+#define PAR_LEAD_SLOTS_AGA 384u
+#endif
 #define PAR_CPU_CHUNK 256      /* CPU cycles per m68k_execute() call (at most) */
 #define PAR_MIN_RUN 24u        /* slots the chipset's core runs at least, but
                                   when the CPU waits for it */
