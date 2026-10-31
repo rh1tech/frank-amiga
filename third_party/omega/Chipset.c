@@ -585,15 +585,32 @@ void copjmp2L(uint32_t value){
     copjmp2(value); //this just resets the copper...
 }
 
+// frank-amiga: ECS/AGA DIWHIGH, the display window's high bits (DMA.c
+// diwVStart() and co.); a later DIWSTRT or DIWSTOP write returns to the OCS
+// rule (VSTOP8 = !VSTOP7, HSTOP8 = 1), as on Agnus/Alice (WinUAE).
+uint8_t diwHighWritten;
+
+void diwhigh(uint16_t value){
+    frankRegLogAga("DIWHIGH", value);
+    chipset.diwhigh = value;
+    diwHighWritten = omegaAga;
+    dmaDiwWritten();
+    dmaLineStateDirty = 1;
+}
+
 void diwstrt(uint16_t value){
+    frankRegLogAga("DIWSTRT", value);
     chipset.diwstrt = value;
+    diwHighWritten = 0;
     dmaDiwWritten();
     dmaLineStateDirty = 1;
     //printf("diwstart: %04x\n",value);
 }
 
 void diwstop(uint16_t value){
+    frankRegLogAga("DIWSTOP", value);
     chipset.diwstop = value;
+    diwHighWritten = 0;
     dmaDiwWritten();
     dmaLineStateDirty = 1;
     
@@ -2436,7 +2453,7 @@ void (*putChipReg16[])(uint16_t) ={
     wordWrite,
     wordWrite,
     wordWrite,
-    wordWrite,
+    diwhigh,    // frank-amiga: 0x1E4
     wordWrite,
     wordWrite,
     noop,       //Not sure why the Copper writes to this address during boot?

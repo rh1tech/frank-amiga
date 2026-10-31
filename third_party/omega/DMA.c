@@ -743,14 +743,31 @@ static uint8_t enabledBitplaneMask(void) {
 // loaded the five planes' pointers inside the fetch window and the planes
 // came out a word apart each.
 // On OCS the missing ninth comparator bits are fixed: VSTART8 is zero and
-// VSTOP8 is the inverse of VSTOP7 (see omegaDiwVerticalStop()). ECS/AGA
-// DIWHIGH programmability is outside this OCS chipset model.
+// VSTOP8 is the inverse of VSTOP7 (see omegaDiwVerticalStop()).
+// frank-amiga: on AGA, DIWHIGH gives the high bits once written (until the
+// next DIWSTRT/DIWSTOP write, Chipset.c): V8-V10 of start and stop, H8 of
+// start and stop (lores positions here).
+extern uint8_t diwHighWritten;
+static inline int diwVStart(void) {
+    const int v = omegaDiwVerticalStart(chipset.diwstrt);
+    return diwHighWritten ? v | (chipset.diwhigh & 7) << 8 : v;
+}
+static inline int diwVStop(void) {
+    return diwHighWritten ? (chipset.diwstop >> 8) | ((chipset.diwhigh >> 8) & 7) << 8
+                          : omegaDiwVerticalStop(chipset.diwstop);
+}
+static inline int diwHStart(void) {
+    return (chipset.diwstrt & 0xff) | (diwHighWritten ? ((chipset.diwhigh >> 5) & 1) << 8 : 0);
+}
+static inline int diwHStop(void) {
+    return (chipset.diwstop & 0xff) | (diwHighWritten ? ((chipset.diwhigh >> 13) & 1) << 8 : 0x100);
+}
 static int diwVFlop;
 
 static void diwVFlopUpdate(int line_start) {
     const int v = internal.vPos;
-    const int start = omegaDiwVerticalStart(chipset.diwstrt);
-    const int stop = omegaDiwVerticalStop(chipset.diwstop);
+    const int start = diwVStart();
+    const int stop = diwVStop();
     if (v == stop || (line_start && v == OMEGA_VIDEO_FRAME_LINES - 1))
         diwVFlop = 0;
     else if (v == start)
@@ -1561,8 +1578,8 @@ static FRANK_COLD void diwLineWindow(int row, int hires) {
     const int first = 2 * lineRasterDdf +
                       (hires ? OMEGA_SPRITE_HIRES_OFFSET
                              : OMEGA_SPRITE_LORES_OFFSET);
-    const int x0 = 2 * ((chipset.diwstrt & 0xff) - first);
-    const int x1 = 2 * (((chipset.diwstop & 0xff) | 0x100) - first);
+    const int x0 = 2 * (diwHStart() - first);
+    const int x1 = 2 * (diwHStop() - first);
     // Image column 0 is raster column HOST_FETCH_LEAD on a narrow layout.
     const int lead = omegaDdfIsFullWidth(chipset.ddfstrt) ? 0 : HOST_FETCH_LEAD;
     if (x0 <= lead && x1 >= lead + HOST_RASTER_W)
@@ -2639,8 +2656,8 @@ static void spriteRenderLineEvents(void) {
     const unsigned front_pairs = (chipset.bplcon2 >> 3) & 7u;
     // Sprites show only inside the display window: DIWSTRT/DIWSTOP low
     // bytes in lores beam positions (OCS: HSTOP8 is fixed at 1).
-    const int diw_start = chipset.diwstrt & 0xff;
-    const int diw_stop = (chipset.diwstop & 0xff) | 0x100;
+    const int diw_start = diwHStart();
+    const int diw_stop = diwHStop();
     // Collisions see each armed sprite on its own (clipped like its pixels).
     for (int n = 0; clxActive && n < 8; ++n) {
         if (!((spriteArmed >> n) & 1u))
