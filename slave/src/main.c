@@ -170,7 +170,7 @@ static void pace(void) {
 
 /* Where chip RAM is in use this frame, for the SRAM bank promotion. */
 static void sample_banks(void) {
-    uint32_t a[20], w[20];
+    uint32_t a[24], w[24];
     int n = 0;
     /* The CPU's own pages: sampled per slice (Memory.c cpu_heat_sample()),
      * its stack here. */
@@ -180,20 +180,21 @@ static void sample_banks(void) {
      * the CPU's heat (Memory.c cpu_heat_sample()): with a few
      * per frame, an AGA screen's eight planes and a busy Copper never won
      * an SRAM bank from the CPU's Fast RAM, and the chipset's core stalled
-     * on PSRAM (Roots: its slowest frames). Pointers as they are now: a
-     * frame's planes (word addresses), all eight. */
-    const uint32_t *bpl = &chipset.bpl1pt;
-    for (int i = 0; i < 8; ++i) {
-        if (!dmaPlaneFetches[i]) continue;
-        a[n] = bpl[i] << 1; w[n++] = dmaPlaneFetches[i];
-        dmaPlaneFetches[i] = 0;
+     * on PSRAM (Roots: its slowest frames). Counted by page as fetched
+     * (bitplane words, blits' words): the pointers at the frame's end left
+     * a screen's upper page out (Castlevania's courtyard: page 9 cold, its
+     * planes from PSRAM). */
+    for (int i = 0; i < 32 && n < 18; ++i) {
+        if (!dmaChipPageFetches[i]) continue;
+        a[n] = (uint32_t)i << 16; w[n++] = dmaChipPageFetches[i];
+        dmaChipPageFetches[i] = 0;
     }
     a[n] = chipset.cop1lc << 1; w[n++] = 2;
     /* Where the Copper executes now (a list jumped to, a per-line loop). */
     a[n] = (uint32_t)internal.copperPC << 1;
     w[n++] = dmaCopperFetches ? dmaCopperFetches : 1;
     dmaCopperFetches = 0;
-    a[n] = chipset.bltdpt << 1; w[n++] = 4;   /* word address */
+    a[n] = chipset.bltdpt; w[n++] = 4;        /* a byte address */
     chip_bank_sample(a, w, n);
 }
 
@@ -247,7 +248,7 @@ volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
 #ifdef FRANK_PROF
-#define PROF_RING 64u
+#define PROF_RING 56u
 volatile uint32_t prof_ring[PROF_RING][13], prof_ring_pos;
 extern volatile uint32_t prof_c0_dma, prof_mfm_cyc_sum, prof_blit_cyc_sum;
 #endif
@@ -296,6 +297,7 @@ static void emu_time_frame(bool after_pace) {
 }
 
 void host_frame_paced(void) {
+    status_drain();     /* what the UART FIFO takes, each frame (no wait) */
     emu_time_frame(false);
     pace();
     emu_time_frame(true);
@@ -462,8 +464,9 @@ static void __not_in_flash_func(emulation_loop)(void) {
             const uint32_t busy = 100u - (uint32_t)((pace_wait_us - last_wait) * 100u / (now - next_report + 2000000u));
             last_wait = pace_wait_us;
             const uint32_t late_wait_us = late_wait_cyc / (clock_get_hz(clk_sys) / 1000000u);
-            while (status_pos < status_len)          /* the last one first */
-                uart_putc_raw(uart_default, status_line[status_pos++]);
+            /* frank-amiga: a line not out yet is dropped, never waited for
+             * (finishing it here held core 0 up to ~17 ms every report:
+             * a hitch every 2 s, Castlevania's title and courtyard). */
             const int len = snprintf(status_line, sizeof status_line,
                    "emu: %.1f frames/s, busy %lu%%, max %lu.%lu ms, late %lu (cpu wait %lu.%lu of %lu.%lu ms), link %lu req %lu chunks %lu kwords "
                    "%lu resyncs, audio drops %lu, bank swaps %lu (max %lu us), evq wait %lu us, bplcon0 %04x, dpf rows %lu, clx %d, line0 %d, pc %06lx\r\n",

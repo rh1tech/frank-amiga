@@ -113,7 +113,7 @@
 
 // frank-amiga: chip RAM reads by the chipset since the last frame's bank
 // sample (main.c sample_banks()): each plane's fetches, the Copper's words.
-uint32_t dmaPlaneFetches[8], dmaCopperFetches;
+uint32_t dmaChipPageFetches[32], dmaCopperFetches;
 
 void (*DMALores[])() = {
     evenCycle,
@@ -1080,9 +1080,9 @@ static void agaFetchSlot(void) {
 // agaFetchSlot() for an enabled plane inside the window (dma_run()'s fetch
 // runs call it inline, as FETCH_PLANE()).
 static inline __attribute__((always_inline)) void agaFetch(int plane) {
-    dmaPlaneFetches[plane - 1]++;
     bitplaneLine.fetchedMask |= (uint8_t)(1u << (plane - 1));
     uint32_t *pt = &chipset.bpl1pt + (plane - 1);
+    dmaChipPageFetches[(*pt >> 15) & 31u]++;
     // A wide fetch reads an aligned group of words (one bank: 64 KB banks
     // hold whole groups), 32 bits at a time.
     const uint32_t a = *pt & ~(uint32_t)(agaWords - 1);
@@ -1559,7 +1559,7 @@ static FRANK_COLD void diwLineWindow(int row, int hires) {
 static inline void loresPlane1Fetch(void);
 // planeN() for an enabled plane inside the fetch window.
 #define FETCH_PLANE(n) do { \
-        dmaPlaneFetches[(n) - 1]++; \
+        dmaChipPageFetches[(chipset.bpl##n##pt >> 15) & 31u]++; \
         bitplaneLine.fetchedMask |= 1u << ((n) - 1); \
         chipset.bpl##n##dat = CHIPW(chipset.bpl##n##pt); \
         chipset.bpl##n##pt += 1; \
@@ -2835,7 +2835,7 @@ static inline void loresPlane1Fetch(void){
     chipset.bpl1dat = 0;
     if( (internal.bitplaneMask & 0x1)  == 0x1){
         markBitplaneFetched(1);
-        dmaPlaneFetches[0]++;
+        dmaChipPageFetches[(chipset.bpl1pt >> 15) & 31u]++;
         host.displayIsLores = 1;
         uint16_t* p = &CHIPW(chipset.bpl1pt);
         chipset.bpl1pt +=1;
@@ -2968,7 +2968,7 @@ static inline void hiresPlane1Fetch(void){
     bitplaneLine.hiresWords++;
     if( (internal.bitplaneMask & 0x1)  == 0x1){
         markBitplaneFetched(1);
-        dmaPlaneFetches[0]++;
+        dmaChipPageFetches[(chipset.bpl1pt >> 15) & 31u]++;
         host.displayIsLores = 0;
         uint16_t* p = &CHIPW(chipset.bpl1pt);
         chipset.bpl1pt +=1;
@@ -3249,6 +3249,12 @@ void blitterNewBlit(void) {
     }
 }
 
+// A blit's words count for its destination's 64 KB page (SRAM bank heat).
+static inline void dmaBlitHeat(void) {
+    dmaChipPageFetches[(chipset.bltdpt >> 16) & 31u] +=
+        (uint32_t)chipset.bltsizv * (chipset.bltsizh ? chipset.bltsizh : 1u);
+}
+
 int blitterExecute(){
     
     int state = blitterState;
@@ -3337,13 +3343,15 @@ int blitterExecute(){
             {
                 extern volatile uint32_t prof_blit_cyc_max, prof_blit_count, prof_blit_cyc_sum;
                 const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
-                blitter_execute(&chipset);
+                dmaBlitHeat();
+            blitter_execute(&chipset);
                 const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
                 if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
                 prof_blit_cyc_sum += c;
                 prof_blit_count++;
             }
 #else
+            dmaBlitHeat();
             blitter_execute(&chipset);
 #endif
             state = blitTime > 0 ? 3 : 0;
@@ -3371,13 +3379,15 @@ int blitterExecute(){
             {
                 extern volatile uint32_t prof_blit_cyc_max, prof_blit_count, prof_blit_cyc_sum;
                 const uint32_t c0 = *(volatile uint32_t *)0xE0001004u;
-                blitter_execute(&chipset);
+                dmaBlitHeat();
+            blitter_execute(&chipset);
                 const uint32_t c = *(volatile uint32_t *)0xE0001004u - c0;
                 if (c > prof_blit_cyc_max) prof_blit_cyc_max = c;
                 prof_blit_cyc_sum += c;
                 prof_blit_count++;
             }
 #else
+            dmaBlitHeat();
             blitter_execute(&chipset);
 #endif
             state = blitTime > 0 ? 3 : 0;

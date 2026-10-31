@@ -126,7 +126,7 @@ int blitterLineCycle();
 
 // frank-amiga: the chipset's chip RAM reads since they were last taken
 // (each plane's fetches, the Copper's words): SRAM bank heat (main.c).
-extern uint32_t dmaPlaneFetches[8], dmaCopperFetches;
+extern uint32_t dmaChipPageFetches[32], dmaCopperFetches;   // per 64 KB chip page
 
 // frank-amiga: SPRxPOS is about to be written while sprite n is armed
 // (Chipset.c): the line keeps the old position and the beam then

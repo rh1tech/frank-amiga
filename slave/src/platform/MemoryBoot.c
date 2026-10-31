@@ -134,6 +134,8 @@ static void bank_swap(uint32_t slot, uint32_t page) {
 #define BANK_PERIOD 16u
 static uint32_t bank_heat[CHIP_BANKS + FAST_RAM_BANKS];
 uint32_t chip_bank_swaps, chip_bank_swap_us_max, chip_bank_swap_us_total;
+/* The last swaps (SWD): newcomer << 24 | victim << 16 | their heats >> 12. */
+uint32_t chip_bank_swap_log[16];
 
 void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
 #if CHIP_SRAM_BANKS
@@ -185,6 +187,9 @@ void chip_bank_sample(const uint32_t *addrs, const uint32_t *weights, int n) {
         /* The CPU reads through the page tables: stop it before remapping. */
         if (par_stop(false)) {
             const uint32_t t0 = timer_hw->timerawl;
+            chip_bank_swap_log[chip_bank_swaps % 16u] = hot << 24 | (uint32_t)sram_owner[cool_slot] << 16 |
+                (hot_heat >> 12 > 255u ? 255u : hot_heat >> 12) << 8 |
+                (cool_heat >> 12 > 255u ? 255u : cool_heat >> 12);
             bank_swap(cool_slot, hot);
             const uint32_t us = timer_hw->timerawl - t0;
             if (us > chip_bank_swap_us_max) chip_bank_swap_us_max = us;

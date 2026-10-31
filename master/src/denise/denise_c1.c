@@ -154,6 +154,19 @@ static void __attribute__((noinline)) C1_FUNC(c1DrawnRange)(int y, int *min, int
 
 // Puts one sprite pixel on the open row y. Columns the bitplanes did not
 // draw get colour 0 first and are recorded as drawn.
+static inline uint32_t c1Rbit(uint32_t x) {
+#if defined(__arm__)
+    uint32_t r;
+    __asm__("rbit %0, %1" : "=r"(r) : "r"(x));
+    return r;
+#else
+    x = (x >> 1 & 0x55555555u) | (x & 0x55555555u) << 1;
+    x = (x >> 2 & 0x33333333u) | (x & 0x33333333u) << 2;
+    x = (x >> 4 & 0x0f0f0f0fu) | (x & 0x0f0f0f0fu) << 4;
+    return __builtin_bswap32(x);
+#endif
+}
+
 static void __attribute__((noinline)) C1_FUNC(c1SpritePixel)(int y, int ix, uint8_t colour,
                                    bool behind, int *min, int *max) {
     uint8_t *line = c1_image + y * DVI_DIRECT_IMAGE_WIDTH;
@@ -197,7 +210,8 @@ static void __attribute__((noinline)) C1_FUNC(c1SpritePixel)(int y, int ix, uint
 
 // Draws the open row's waiting right-edge sprite pixels; called before
 // the open row advances.
-static void C1_FUNC(c1SpriteTailFlush)(void) {
+static void __attribute__((noinline, optimize("no-tree-loop-distribute-patterns")))
+c1SpriteTailFlush(void) {   // rare (rotated layouts): from flash, SRAM is full
     c1_tail_pending = false;
     const int y = c1_open_row;
     const bool on_row = c1_image && y >= 0 && y < c1_height;
@@ -232,6 +246,89 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
     const uint32_t base = c1_aga ? MSG_SPRITE_AGA_BASE(extra) : extra & 0x1fu;
     const bool attached = (extra >> 5) & 1u;
     const bool behind = (extra >> 6) & 1u;
+    // frank-amiga: the piece's 32 columns all on the row, left of a rotated
+    // row's tail: its drawn range is extended once (by its first and last
+    // pixels), then the pixels go in directly. Castlevania AGA's skies are
+    // eight 64-pixel sprites shown twice a line (SSCAN2): a call a pixel was
+    // over half of this core.
+    {
+        const int ix0 = c1_narrow ? x - HOST_FETCH_LEAD : x - c1_rotation;
+        const int limit = c1_rotation ? tail_x0 : DVI_DIRECT_IMAGE_WIDTH;
+        const bool inside = ix0 >= 0 && ix0 + 32 <= limit &&
+                            (c1_narrow || (x >= 0 && x + 32 <= HOST_RASTER_W + c1_rotation));
+        if (inside && c1_aga) {
+            // AGA: pixel i is bit 15 - i of each plane word; colours are
+            // made only for the pixels written.
+            const uint32_t a = ab & 0xffffu, b = ab >> 16;
+            const uint32_t c = attached ? cd & 0xffffu : 0u, d = attached ? cd >> 16 : 0u;
+            const uint32_t pix = c1Rbit(a | b | c | d) >> 16;
+            if (!pix)
+                return;
+#define SPR_V(i) (((a >> (15 - (i))) & 1u) | ((b >> (15 - (i))) & 1u) << 1 | \
+                  ((c >> (15 - (i))) & 1u) << 2 | ((d >> (15 - (i))) & 1u) << 3)
+            const int first = __builtin_ctz(pix), last = 31 - __builtin_clz(pix);
+            // Columns outside the row's drawn range are opened (zeroed) by
+            // c1SpritePixel(); inside it, only the row's sprite mask.
+            if (ix0 + 2 * first < min || ix0 + 2 * last + 1 >= max || min == max) {
+                c1SpritePixel(y, ix0 + 2 * first, (uint8_t)(base + SPR_V(first)), behind, &min, &max);
+                c1SpritePixel(y, ix0 + 2 * last + 1, (uint8_t)(base + SPR_V(last)), behind, &min, &max);
+            } else if (c1_sprite_mask_row != y) {
+                c1_sprite_mask_row = y;
+                for (int k = 0; k < DVI_DIRECT_IMAGE_WIDTH / 32; ++k)
+                    c1_sprite_mask[k] = 0;
+            }
+            uint8_t *line = c1_image + y * DVI_DIRECT_IMAGE_WIDTH;
+            uint32_t want = pix;        // each pixel two columns
+            want = (want | want << 8) & 0x00ff00ffu;
+            want = (want | want << 4) & 0x0f0f0f0fu;
+            want = (want | want << 2) & 0x33333333u;
+            want = (want | want << 1) & 0x55555555u;
+            want |= want << 1;
+            const int off = ix0 & 31;
+            uint32_t *mw = &c1_sprite_mask[ix0 >> 5];
+            const uint32_t sm = off ? (mw[0] >> off) | (mw[1] << (32 - off)) : mw[0];
+            uint32_t ok = want;
+            if (behind) {
+                uint32_t nz = 0;
+                for (int k = 0; k < 8; ++k) {
+                    uint32_t w;
+                    __builtin_memcpy(&w, line + ix0 + 4 * k, 4);
+                    const uint32_t z = ~(((w & 0x7f7f7f7fu) + 0x7f7f7f7fu) | w | 0x7f7f7f7fu);
+                    const uint32_t zb = ((z >> 7) & 0x01010101u) * 0x01020408u >> 24;
+                    nz |= (~zb & 15u) << (4 * k);
+                }
+                ok &= ~(nz & ~sm);
+            }
+            // a sprite pixel's colour once, its two columns together
+            const uint32_t ar = c1Rbit(a) >> 16, br = c1Rbit(b) >> 16;
+            const uint32_t cr = c1Rbit(c) >> 16, dr = c1Rbit(d) >> 16;
+            // only the pixels with a column to show (behind the playfield
+            // most are covered)
+            uint32_t vis = (ok | ok >> 1) & 0x55555555u;
+            vis = (vis | vis >> 1) & 0x33333333u;
+            vis = (vis | vis >> 2) & 0x0f0f0f0fu;
+            vis = (vis | vis >> 4) & 0x00ff00ffu;
+            vis = (vis | vis >> 8) & 0x0000ffffu;
+            for (uint32_t px = vis; px; px &= px - 1u) {
+                const int i = __builtin_ctz(px);
+                const uint32_t two = (ok >> (2 * i)) & 3u;
+                const uint8_t colour = (uint8_t)(base + (((ar >> i) & 1u) | ((br >> i) & 1u) << 1 |
+                                                         ((cr >> i) & 1u) << 2 | ((dr >> i) & 1u) << 3));
+                uint8_t *p = line + ix0 + 2 * i;
+                if (two == 3u) {
+                    const uint16_t hw = (uint16_t)(colour | colour << 8);
+                    __builtin_memcpy(p, &hw, 2);
+                } else {
+                    p[two >> 1] = colour;     // 1: the left column, 2: the right
+                }
+            }
+#undef SPR_V
+            mw[0] |= ok << off;
+            if (off)
+                mw[1] |= ok >> (32 - off);
+            return;
+        }
+    }
     for (int i = 0; i < 16; ++i) {
         const int bit = 15 - i;
         uint32_t v = ((ab >> bit) & 1u) | ((ab >> (15 + bit)) & 2u);
@@ -331,7 +428,7 @@ static uint8_t dpf_lut1[64], dpf_lut2[64], dpf_comp[2][64], dpf_comp6[2][64];
 static uint8_t dpf_spf[64];
 // frank-amiga AGA: PF2's colours start at `off` (BPLCON3 PF2OF; 8 as OCS).
 static uint32_t c1_dpf_off = 8, dpf_tables_off = ~0u;
-static void C1_FUNC(dpfTables)(uint32_t off) {
+static void __attribute__((noinline)) dpfTables(uint32_t off) {
     for (int v = 0; v < 64; ++v) {
         const uint8_t a = (uint8_t)((v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4));
         const uint8_t b = (uint8_t)(((v >> 1) & 1) | ((v >> 2) & 2) | ((v >> 3) & 4));
@@ -468,6 +565,18 @@ static void C1_FUNC(dpfPlace)(int y, int image_x, const uint8_t *pixels,
     }
 }
 
+
+// n bytes, a word at a time (no libc memcpy: it is in flash).
+static inline void c1Bytes(uint8_t *dst, const uint8_t *src, int n) {
+    for (; n >= 4; n -= 4, dst += 4, src += 4) {
+        uint32_t w;
+        __builtin_memcpy(&w, src, 4);
+        __builtin_memcpy(dst, &w, 4);
+    }
+    while (n-- > 0)
+        *dst++ = *src++;
+}
+
 static inline void C1_FUNC(c1Copy)(uint8_t *line,
                                                const uint8_t *pixels,
                                                int y, int x, int count) {
@@ -477,14 +586,13 @@ static inline void C1_FUNC(c1Copy)(uint8_t *line,
         int lo = x, hi = x + count;
         if (lo < c1_clip_x0) lo = c1_clip_x0;
         if (hi > c1_clip_x1) hi = c1_clip_x1;
-        for (int i = lo; i < hi; ++i)
-            line[i] = pixels[i - x];
-        if (lo < hi)
+        if (lo < hi) {
+            c1Bytes(line + lo, pixels + (lo - x), hi - lo);
             c1Record(y, lo, hi);
+        }
         return;
     }
-    for (int i = 0; i < count; ++i)
-        line[x + i] = pixels[i];
+    c1Bytes(line + x, pixels, count);
     c1ClipRow(line, y, x, x + count);
     c1Record(y, x, x + count);
 }
@@ -602,7 +710,7 @@ static void C1_FUNC(c1Lores)(int row, int x, uint32_t p12,
 // Both playfields at PF1's scroll (PF2H's own delay: not yet).
 static uint8_t dpf8[2][256];
 static uint32_t dpf8_off = ~0u;
-static void C1_FUNC(dpf8Tables)(uint32_t off) {
+static void __attribute__((noinline)) dpf8Tables(uint32_t off) {
     for (uint32_t v = 0; v < 256; ++v) {
         const uint32_t a = (v & 1) | (v >> 1 & 2) | (v >> 2 & 4) | (v >> 3 & 8);
         const uint32_t b = (v >> 1 & 1) | (v >> 2 & 2) | (v >> 3 & 4) | (v >> 4 & 8);
@@ -824,7 +932,7 @@ static void C1_FUNC(c1End)(uint32_t border) {
 // frank-amiga: the message carries only the colours in `mask`, in order,
 // two per word.
 // frank-amiga AGA: X_PALETTE, `count` words of register << 24 | 0xRRGGBB.
-static void C1_FUNC(c1PaletteAga)(uint32_t count, const uint32_t *w) {
+static void __attribute__((noinline, optimize("no-tree-loop-distribute-patterns"))) c1PaletteAga(uint32_t count, const uint32_t *w) {
     dvi_indexed_frame_t *rec = c1_record;
     for (uint32_t n = 0; n < count; ++n) {
         const uint32_t reg = w[n] >> 24, colour = w[n] & 0xffffffu;
@@ -840,7 +948,7 @@ static void C1_FUNC(c1PaletteAga)(uint32_t count, const uint32_t *w) {
     }
 }
 
-static void C1_FUNC(c1Palette)(uint32_t mask, const uint32_t *pairs) {
+static void __attribute__((noinline, optimize("no-tree-loop-distribute-patterns"))) c1Palette(uint32_t mask, const uint32_t *pairs) {
     dvi_indexed_frame_t *rec = c1_record;
     for (uint32_t n = 0; mask; ++n) {
         const uint32_t reg = (uint32_t)__builtin_ctz(mask);
