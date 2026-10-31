@@ -60,6 +60,10 @@ enum {
 #define X_SPRITE_N(h) ((((h) >> 27) & 3u) + 1u)
 #define X_SPRITE_ATT(h) (((h) >> 29) & 1u)
 #define X_SPRITE_WORDS(h) (2u + X_SPRITE_N(h) * (X_SPRITE_ATT(h) ? 2u : 1u))
+// X_SPRITE's extra word bits 8-9: the sprite resolution (0 lores, 1 hires,
+// 2 superhires; AGA BPLCON3 SPRES).
+#define X_SPRITE_RES(extra) (((extra) >> 8) & 3u)
+#define X_SPRITE_RES_BITS(res) (((uint32_t)(res) & 3u) << 8)
 #define MSG_X_HEADER(kind, row, count) \
     MSG_HEADER(MSG_X, row, count, (uint32_t)(kind))
 // X_MODE word: Host.h.

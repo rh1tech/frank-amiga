@@ -256,7 +256,7 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
         const int limit = c1_rotation ? tail_x0 : DVI_DIRECT_IMAGE_WIDTH;
         const bool inside = ix0 >= 0 && ix0 + 32 <= limit &&
                             (c1_narrow || (x >= 0 && x + 32 <= HOST_RASTER_W + c1_rotation));
-        if (inside && c1_aga) {
+        if (inside && c1_aga && !X_SPRITE_RES(extra)) {
             // AGA: pixel i is bit 15 - i of each plane word; colours are
             // made only for the pixels written.
             const uint32_t a = ab & 0xffffu, b = ab >> 16;
@@ -337,8 +337,15 @@ static void C1_FUNC(c1Sprite)(int row, int x, uint32_t extra, uint32_t ab,
         if (!v)
             continue;
         const uint8_t colour = (uint8_t)(c1_aga ? base + v : 0x40u | (base + v));
-        for (int j = 0; j < 2; ++j) {
-            int ix = x + 2 * i + j;
+        // frank-amiga AGA: a hires sprite pixel is one column, superhires
+        // shows every other pixel (as superhires planes are shown).
+        const int res = c1_aga ? (int)X_SPRITE_RES(extra) : 0;
+        if (res == 2 && (i & 1))
+            continue;
+        const int cols = res ? 1 : 2;
+        const int col0 = res == 2 ? i / 2 : res == 1 ? i : 2 * i;
+        for (int j = 0; j < cols; ++j) {
+            int ix = x + col0 + j;
             if (c1_narrow) {
                 ix -= HOST_FETCH_LEAD;
             } else {
@@ -1173,8 +1180,10 @@ static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t 
             } else if (kind == X_SPRITE) {
                 const uint32_t pieces = X_SPRITE_N(header);
                 const bool att = X_SPRITE_ATT(header);
+                // pieces 32, 16 or 8 columns apart (lores, hires, superhires)
+                const int step = 32 >> X_SPRITE_RES(msg[1]);
                 for (uint32_t k = 0; k < pieces; ++k)
-                    c1Sprite(row, x - SPRITE_X_BIAS + 32 * (int)k, msg[1],
+                    c1Sprite(row, x - SPRITE_X_BIAS + step * (int)k, msg[1],
                              msg[2 + k], att ? msg[2 + pieces + k] : 0u);
                 length = X_SPRITE_WORDS(header);
             } else {
@@ -1206,7 +1215,7 @@ static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t 
             length = 1;
             break;
         case MSG_SPRITE:
-            c1Sprite(row, x - SPRITE_X_BIAS, header >> 23, msg[1], msg[2]);
+            c1Sprite(row, x - SPRITE_X_BIAS, (header >> 23) & 0xffu, msg[1], msg[2]);
             length = ((header >> 28) & 1u) ? 3 : 2;
             break;
         case MSG_END:

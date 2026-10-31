@@ -81,9 +81,11 @@ void hostDirectSprite(int row, int x, int colour_base, int attached,
                       int behind, uint16_t a, uint16_t b, uint16_t c,
                       uint16_t d);
 // frank-amiga: n (1..4) such pieces from column x, piece k at x + 32 k (a
-// wide AGA sprite at one position): one message.
+// wide AGA sprite at one position): one message. res: the AGA sprite
+// resolution (0 lores, 1 hires, 2 superhires): a pixel is 2, 1 or half a
+// column, so pieces are 32, 16 or 8 columns apart.
 void hostDirectSpriteRun(int row, int x, int colour_base, int attached,
-                         int behind, int n, const uint16_t *a,
+                         int behind, int res, int n, const uint16_t *a,
                          const uint16_t *b, const uint16_t *c,
                          const uint16_t *d);
 // Core 1 work loop (never returns): converts the enqueued blocks into the
@@ -149,11 +151,11 @@ static inline void hostDirectSprite(int row, int x, int colour_base,
     (void)a; (void)b; (void)c; (void)d;
 }
 static inline void hostDirectSpriteRun(int row, int x, int colour_base,
-                                       int attached, int behind, int n,
+                                       int attached, int behind, int res, int n,
                                        const uint16_t *a, const uint16_t *b,
                                        const uint16_t *c, const uint16_t *d) {
     (void)row; (void)x; (void)colour_base; (void)attached; (void)behind;
-    (void)n; (void)a; (void)b; (void)c; (void)d;
+    (void)res; (void)n; (void)a; (void)b; (void)c; (void)d;
 }
 static inline void hostDirectHires(int row, int x, uint16_t p1, uint16_t p2,
                                    uint16_t p3, uint16_t p4) {

@@ -1038,7 +1038,7 @@ void hostDirectSprite(int row, int x, int colour_base, int attached,
 }
 
 void hostDirectSpriteRun(int row, int x, int colour_base, int attached,
-                         int behind, int n, const uint16_t *a,
+                         int behind, int res, int n, const uint16_t *a,
                          const uint16_t *b, const uint16_t *c,
                          const uint16_t *d) {
     const int field = x + SPRITE_X_BIAS;
@@ -1052,7 +1052,8 @@ void hostDirectSpriteRun(int row, int x, int colour_base, int attached,
         : (uint32_t)colour_base;
     e[1] = MSG_X_HEADER(X_SPRITE, row, field) | (uint32_t)(n - 1) << 27 |
            (uint32_t)(attached != 0) << 29;
-    e[2] = base | (uint32_t)(attached != 0) << 5 | (uint32_t)(behind != 0) << 6;
+    e[2] = base | (uint32_t)(attached != 0) << 5 | (uint32_t)(behind != 0) << 6 |
+           X_SPRITE_RES_BITS(res);
     for (int k = 0; k < n; ++k)
         e[3 + k] = a[k] | (uint32_t)b[k] << 16;
     if (attached)

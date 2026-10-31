@@ -2453,6 +2453,20 @@ static uint8_t sprEvCount[8];
 static uint16_t sprEvValue[8][SPR_EV_MAX];
 static int16_t sprEvBeam[8][SPR_EV_MAX];
 
+// frank-amiga AGA: the sprites' resolution, 0 lores, 1 hires, 2 superhires
+// (BPLCON3 SPRES; 0 is ECS's default: hires sprites on a superhires
+// screen, else lores; WinUAE expand_sprres()).
+static inline int spriteRes(void) {
+    if (!omegaAga)
+        return 0;
+    switch ((chipset.bplcon3 >> 6) & 3u) {
+    case 2: return 1;
+    case 3: return 2;
+    case 1: return 0;
+    default: return (chipset.bplcon0 & 0x40) ? 1 : 0;
+    }
+}
+
 static inline int spriteHStart(const uint16_t *r) {
     return ((r[0] & 0xff) << 1) | (r[1] & 1);
 }
@@ -2698,6 +2712,12 @@ static void spriteRenderLineEvents(void) {
             // sprites, OSPRM for odd ones and attached pairs; 1, as OCS,
             // after reset).
             const unsigned width = agaSpriteWords();
+            // frank-amiga AGA: the pixels' resolution (BPLCON3 SPRES) and
+            // the position's super-hires bits (SPRxCTL bits 4-3): a pixel
+            // is `cw` super-hires pixels, at 4 * hstart + fine.
+            const int sres = spriteRes();
+            const int cw = 4 >> sres;
+            const int fine = omegaAga ? (spriteRegisters(sn)[1] >> 3) & 3 : 0;
             const unsigned esprm = omegaAga ? (internal.bplcon4 >> 4) & 15u : 1u;
             const unsigned osprm = omegaAga ? internal.bplcon4 & 15u : 1u;
             // Each match restarts the shifter: a copy ends where the next
@@ -2726,12 +2746,14 @@ static void spriteRenderLineEvents(void) {
             uint16_t ra[4] = { 0 }, rb[4] = { 0 }, rc[4] = { 0 }, rd[4] = { 0 };
             int rn = 0, r0 = -1, rx = 0, rbase = 0, ratt = 0;   // from piece r0
             for (unsigned piece = 0; piece < width; ++piece) {
+            int x;
+            uint32_t mask = 0xffffu;
+            if (cw == 4 && !fine) {
             const int hstart = matches[mi] + 16 * (int)piece;
             if (hstart >= limit)
                 break;
-            const int x = 2 * (hstart - first) + shift;
+            x = 2 * (hstart - first) + shift;
             // Clip to the display window: bit 15 is at hstart.
-            uint32_t mask = 0xffffu;
             if (hstart + 16 > limit)
                 mask &= (0xffffu << (hstart + 16 - limit)) & 0xffffu;
             if (hstart < diw_start)
@@ -2740,6 +2762,21 @@ static void spriteRenderLineEvents(void) {
             if (hstart + 16 > diw_stop)
                 mask &= hstart >= diw_stop ? 0u
                       : (0xffffu << (hstart + 16 - diw_stop)) & 0xffffu;
+            } else {
+            // In super-hires units: pixel i from s + i * cw.
+            const int s = 4 * matches[mi] + fine + 16 * cw * (int)piece;
+            if (s >= 4 * limit)
+                break;
+            x = ((s - 4 * first) >> 1) + shift;
+            // pixels i0..i1-1 start inside [lo, hi)
+            const int lo = 4 * diw_start;
+            const int hi = 4 * (diw_stop < limit ? diw_stop : limit);
+            int i0 = lo > s ? (lo - s + cw - 1) / cw : 0;
+            int i1 = hi > s ? (hi - s + cw - 1) / cw : 0;
+            if (i1 > 16) i1 = 16;
+            if (i0 > 16) i0 = 16;
+            mask = i1 > i0 ? (0xffffu >> i0) & ~(0xffffu >> i1) : 0u;
+            }
             if (!mask)
                 continue;
             uint16_t a = 0, b = 0, c = 0, d = 0;
@@ -2778,7 +2815,7 @@ static void spriteRenderLineEvents(void) {
             }
             }
             if (rn)
-                hostDirectSpriteRun(row, rx, rbase, ratt, behind, rn, ra, rb, rc, rd);
+                hostDirectSpriteRun(row, rx, rbase, ratt, behind, sres, rn, ra, rb, rc, rd);
             }
         }
     }
