@@ -1010,7 +1010,11 @@ FRANK_COLD uint8_t* floppyInit(int drive){
     df[drive].cylinder = 0;
     df[drive].side = 0;
     df[drive].hasDisk = 0;
-    df[drive].pra  |= 0x04;   // /CHNG=1 (stable, no change at power-on)
+    // frank-amiga: /CHNG=0. An empty drive keeps its change latch set: only
+    // a step with a disk in clears it (floppyInsert() sets it again). With
+    // /CHNG=1 AROS's trackdisk took the empty DF0 for a disk and waited out
+    // read timeouts at boot (~45 s before booting from the hard disk).
+    df[drive].pra  &= 0xFB;
     df[drive].pra  &= 0xEF;   // cylinder 0 (bit4=0)
     df[drive].pra  |= 0x20;   // drive not ready (/DKRDY=1, no disk)
 #ifdef PICO_BUILD
