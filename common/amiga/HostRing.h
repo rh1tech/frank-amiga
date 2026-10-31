@@ -50,7 +50,16 @@ enum {
                 //   0xRRGGBB, one change each, in order (as MSG_COLOUR)
     X_MODE,     // + 1 word: image row `row`'s Lisa mode (X_MODE_*), sent
                 //   before its first AGA block and whenever it changes
+    // frank-amiga: a wide sprite at one position: n 16-pixel pieces from
+    // the x field (raster column + SPRITE_X_BIAS), piece k 32 columns on.
+    // Header bits 27-28: n - 1, bit 29: attached. + 1 word: MSG_SPRITE's
+    // extra (base, attached, behind), then n words planes a | b << 16,
+    // then (attached) n words c | d << 16. One message instead of n.
+    X_SPRITE,
 };
+#define X_SPRITE_N(h) ((((h) >> 27) & 3u) + 1u)
+#define X_SPRITE_ATT(h) (((h) >> 29) & 1u)
+#define X_SPRITE_WORDS(h) (2u + X_SPRITE_N(h) * (X_SPRITE_ATT(h) ? 2u : 1u))
 #define MSG_X_HEADER(kind, row, count) \
     MSG_HEADER(MSG_X, row, count, (uint32_t)(kind))
 // X_MODE word: Host.h.

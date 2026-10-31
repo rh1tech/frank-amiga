@@ -108,6 +108,7 @@ static uint32_t msg_words(uint32_t h) {
         case X_PALETTE: return 1 + n;
         case X_COLOUR:  return 1 + 2 * n;
         case X_MODE:    return 2;
+        case X_SPRITE:  return X_SPRITE_WORDS(h);
         default:        return 0;
         }
     }

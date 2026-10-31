@@ -1163,6 +1163,13 @@ static inline __attribute__((always_inline)) uint32_t C1_FUNC(c1Drain)(uint32_t 
             } else if (kind == X_MODE) {
                 c1_aga_mode = msg[1];
                 length = 2;
+            } else if (kind == X_SPRITE) {
+                const uint32_t pieces = X_SPRITE_N(header);
+                const bool att = X_SPRITE_ATT(header);
+                for (uint32_t k = 0; k < pieces; ++k)
+                    c1Sprite(row, x - SPRITE_X_BIAS + 32 * (int)k, msg[1],
+                             msg[2 + k], att ? msg[2 + pieces + k] : 0u);
+                length = X_SPRITE_WORDS(header);
             } else {
                 length = 1;   // unknown kind (cannot happen)
             }

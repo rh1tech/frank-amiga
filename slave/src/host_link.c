@@ -86,6 +86,7 @@ enum {
     EV_AGA,         // + count, then 4 words a block (planes 1/2, 3/4, 5/6,
                     // 7/8): a run of blocks; row, first x, flags
     EV_AGA_MODE,    // + 1 word: the Lisa mode of the blocks that follow (X_MODE)
+    EV_SPRITE_RUN,  // + count words (bits 4..): an X_SPRITE message
 };
 #define EV_HAM (1u << 23)
 #define EV_DPF (1u << 24)
@@ -653,6 +654,17 @@ static void c1Clip(int row, uint32_t x01) {
 }
 
 // Core 1: a sprite message (built by core 0, 2 or 3 words).
+// An X_SPRITE message (hostDirectSpriteRun()).
+static void c1SpriteRun(const uint32_t *msg, uint32_t len) {
+    hostDirectSyncPalette();
+    colourQueueFlush();
+    runFlush(); // sprites go over the blocks already sent
+    for (uint32_t i = 0; i + 2u < len; i += 3u)
+        hostRowMix3(msg[i], msg[i + 1u], msg[i + 2u]);
+    hostRowMix2(msg[0], len);
+    ringPush(msg, len);
+}
+
 static void c1Sprite(const uint32_t *msg) {
     const bool attached = (msg[0] >> 28) & 1u;
     hostDirectSyncPalette();
@@ -1025,6 +1037,30 @@ void hostDirectSprite(int row, int x, int colour_base, int attached,
     evqCommit(4);
 }
 
+void hostDirectSpriteRun(int row, int x, int colour_base, int attached,
+                         int behind, int n, const uint16_t *a,
+                         const uint16_t *b, const uint16_t *c,
+                         const uint16_t *d) {
+    const int field = x + SPRITE_X_BIAS;
+    if (field < 0 || field > 0x3ff || row < 0 || row > 0x1ff || n < 1 || n > 4)
+        return;
+    const uint32_t len = 2u + (uint32_t)n * (attached ? 2u : 1u);
+    uint32_t *e = evqReserve(1u + len);
+    e[0] = EV_SPRITE_RUN | len << 4;
+    const uint32_t base = omegaAga
+        ? ((uint32_t)colour_base >> 2 & 31u) | ((uint32_t)colour_base >> 7 & 1u) << 7
+        : (uint32_t)colour_base;
+    e[1] = MSG_X_HEADER(X_SPRITE, row, field) | (uint32_t)(n - 1) << 27 |
+           (uint32_t)(attached != 0) << 29;
+    e[2] = base | (uint32_t)(attached != 0) << 5 | (uint32_t)(behind != 0) << 6;
+    for (int k = 0; k < n; ++k)
+        e[3 + k] = a[k] | (uint32_t)b[k] << 16;
+    if (attached)
+        for (int k = 0; k < n; ++k)
+            e[3 + n + k] = c[k] | (uint32_t)d[k] << 16;
+    evqCommit(1u + len);
+}
+
 void hostDirectRowEnd(int row, int drawn) {
     uint32_t *e = evqReserve(1);
     e[0] = EV_ROW_END | (uint32_t)(row + 1) << 4 | (drawn ? 1u << 16 : 0u);
@@ -1175,6 +1211,11 @@ static bool host_events_drain_locked(uint32_t budget) {
             if (direct_frame)
                 c1Sprite(&e[1]);
             n = 4;
+            break;
+        case EV_SPRITE_RUN:
+            if (direct_frame)
+                c1SpriteRun(&e[1], h >> 4);
+            n = 1u + (h >> 4);
             break;
         case EV_ROW_END:
             c1RowEnd((int)(h >> 4 & 0xfffu) - 1, (h >> 16) & 1u);

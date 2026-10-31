@@ -2670,6 +2670,9 @@ static void spriteRenderLineEvents(void) {
             }
             for (int mi = 0; mi < nm; ++mi) {
             const int limit = mi + 1 < nm ? matches[mi + 1] : 0x7fff;
+            // the position's pieces, sent as one run (hostDirectSpriteRun())
+            uint16_t ra[4] = { 0 }, rb[4] = { 0 }, rc[4] = { 0 }, rd[4] = { 0 };
+            int rn = 0, r0 = -1, rx = 0, rbase = 0, ratt = 0;   // from piece r0
             for (unsigned piece = 0; piece < width; ++piece) {
             const int hstart = matches[mi] + 16 * (int)piece;
             if (hstart >= limit)
@@ -2709,13 +2712,21 @@ static void spriteRenderLineEvents(void) {
             }
             if (!(a | b | c | d))
                 continue;
-            if (hostDirectActive)
-                hostDirectSprite(row, x, base, att, behind, a, b, c, d);
-            else {
+            if (hostDirectActive) {
+                // the run starts at its first piece with pixels (one left
+                // of the window may be out of the message's x range)
+                if (r0 < 0) { r0 = (int)piece; rx = x; }
+                const int k = (int)piece - r0;
+                ra[k] = a; rb[k] = b; rc[k] = c; rd[k] = d;
+                rn = k + 1;
+                rbase = base; ratt = att;
+            } else {
                 paletteArgbSync();
                 spriteDrawArgb(row, x, base, att, behind, a, b, c, d);
             }
             }
+            if (rn)
+                hostDirectSpriteRun(row, rx, rbase, ratt, behind, rn, ra, rb, rc, rd);
             }
         }
     }
