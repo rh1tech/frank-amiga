@@ -248,7 +248,7 @@ volatile uint32_t frame_wait_cyc;
 static uint32_t late_frame_us, late_wait_cyc;
 
 #ifdef FRANK_PROF
-#define PROF_RING 40u
+#define PROF_RING 32u
 volatile uint32_t prof_ring[PROF_RING][13], prof_ring_pos;
 extern volatile uint32_t prof_c0_dma, prof_mfm_cyc_sum, prof_blit_cyc_sum;
 #endif
@@ -504,6 +504,22 @@ static void __not_in_flash_func(emulation_loop)(void) {
                    (unsigned long)(dma_stat_batched / (f - last_frames + 1)),
                    (unsigned long)(dma_stat_skipped / (f - last_frames + 1)));
             dma_stat_slow = dma_stat_batched = dma_stat_skipped = dma_stat_cop = dma_stat_blit = 0;
+            {
+                /* Syncs a frame by register (pairs: word offset & ~1), the busiest. */
+                extern uint16_t par_sync_count[2][128];
+                printf("syncs/frame:");
+                for (int k = 0; k < 10; ++k) {
+                    int bw = 0, bi = 0; uint32_t bv = 0;
+                    for (int w = 0; w < 2; ++w)
+                        for (int i = 0; i < 128; ++i)
+                            if (par_sync_count[w][i] > bv) { bv = par_sync_count[w][i]; bw = w; bi = i; }
+                    if (!bv) break;
+                    printf(" %c%03x:%lu", bw ? 'W' : 'R', bi * 4, (unsigned long)(bv / (f - last_frames + 1)));
+                    par_sync_count[bw][bi] = 0;
+                }
+                printf("\n");
+                memset(par_sync_count, 0, sizeof par_sync_count);
+            }
             {
                 extern uint32_t dma_cyc_slots, dma_cyc_copper, dma_cyc_colour, dma_cyc_blit, dma_cyc_cpu, dma_cyc_dma, dma_cyc_wait, dma_cyc_eol, dma_cyc_p1;
                 static int dwt_on;

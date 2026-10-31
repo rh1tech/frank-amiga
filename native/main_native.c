@@ -630,6 +630,28 @@ int main(int argc, char **argv) {
             chipset.joy0dat = (uint16_t)(v << 8 | h);
         }
 
+        // OMEGA_JOY: "frame:bits,..." - from each frame, the joystick in
+        // port 1 (bits as the board's link: 1 up, 2 down, 4 left, 8 right,
+        // 16 fire), to replay a game's moves.
+        {
+            static const char *joy;
+            static int joyRead;
+            if (!joyRead) {
+                joyRead = 1;
+                joy = getenv("OMEGA_JOY");
+            }
+            char *next;
+            const unsigned long frame = joy && *joy ? strtoul(joy, &next, 10) : 0;
+            if (joy && *joy && native_frame_counter >= frame && *next == ':') {
+                const unsigned b = (unsigned)strtoul(next + 1, &next, 10);
+                joy = *next == ',' ? next + 1 : next;
+                const unsigned r = !!(b & 8), l = !!(b & 4), d = !!(b & 2), u = !!(b & 1);
+                chipset.joy1dat = (uint16_t)(r << 1 | (d ^ r) | l << 9 | (u ^ l) << 8);
+                if (b & 16) CIAA.pra &= (uint8_t)~0x80;
+                else        CIAA.pra |= 0x80;
+            }
+        }
+
         // frank-amiga: OMEGA_DF0_SWAP=<vbl>:<adf> ejects DF0 at that frame and
         // inserts the other disk 25 frames later (the board's df0 command).
         {

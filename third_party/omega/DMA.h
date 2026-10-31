@@ -63,11 +63,17 @@ void parSpin(unsigned reg, unsigned value);
         if ((reg) == 1u || (reg) == 0x0Fu || (reg) == PAR_REG_CIAA_PRA) \
             parSpin((reg), (value)); \
     } while (0)
-void parWrote(void);
+void parWrote(unsigned reg);
 // VPOSR/VHPOSR at the CPU's slot without waiting (slave link_pump.c).
 int parBeamRead(uint32_t *vposr, uint32_t *vhposr);
+#ifdef DMA_SLOT_STATS
+extern uint16_t par_sync_count[2][128];
+#define PAR_SYNC_STAT(write, reg) (par_sync_count[(write) ? 1 : 0][((reg) & 0xFFu) >> 1]++)
+#else
+#define PAR_SYNC_STAT(write, reg) ((void)0)
+#endif
 #define DMA_CATCH_UP_REG(write, reg) do { \
-        if (!parSkipSync((write), (reg))) { parSync(); if (write) parWrote(); } \
+        if (!parSkipSync((write), (reg))) { PAR_SYNC_STAT(write, reg); parSync(); if (write) parWrote(reg); } \
     } while (0)
 // frank-amiga: a CPU write to a colour register (word offset `reg`,
 // COLOR00..31) goes to the chipset's core with the CPU's slot instead of

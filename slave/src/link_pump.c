@@ -407,6 +407,10 @@ int __not_in_flash_func(parBeamRead)(uint32_t *vposr, uint32_t *vhposr) {
  * when its slots reach it (par_colour_apply(), main.c). Free running
  * positions; the CPU's core writes the head, core 0 the tail. */
 
+#ifdef DMA_SLOT_STATS
+uint16_t par_sync_count[2][128];
+#endif
+
 int __not_in_flash_func(parColourDefer)(unsigned reg, uint16_t value) {
     if (!par_running || !par_on_cpu_core())
         return 0;
@@ -478,11 +482,24 @@ void __not_in_flash_func(parSpin)(unsigned reg, unsigned value) {
         m68k_use_cycles((int)(slots << omegaCpuShift));
 }
 
-void __not_in_flash_func(parWrote)(void) {
+/* A register that may start a blit or change its DMA: BLTSIZE, BLTSIZV,
+ * BLTSIZH, DMACON (word offsets). */
+static inline bool par_blit_start_reg(unsigned r) {
+    return r == 0x2Cu || r == 0x2Eu || r == 0x2Fu || r == 0x4Bu;
+}
+
+/* `reg` as parSkipSync()'s: a long write's second register in bits 8-15.
+ * frank-amiga: only a write that may start a blit or change its DMA ends
+ * the blitter shortcuts. Clearing them on every write made each register
+ * of a blit's setup after its DMACON write sync too (Castlevania AGA:
+ * ~100 more handoffs a frame). */
+void __not_in_flash_func(parWrote)(unsigned reg) {
     if (!par_running || !par_on_cpu_core())
         return;
-    par_blit_wait = false;
-    par_blit_free = false;
+    if (par_blit_start_reg(reg & 0xFFu) || par_blit_start_reg(reg >> 8)) {
+        par_blit_wait = false;
+        par_blit_free = false;
+    }
     par_beam_info = 0;      /* a write may move the beam (VPOSW's LOF) */
     __dmb();
 }

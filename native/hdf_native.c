@@ -54,7 +54,7 @@ int gayleDiskRead(uint32_t lba, uint8_t *buffer) {
         return -1;
     {   // OMEGA_HDF_TRACE: the reads, with a count
         static long n;
-        if (getenv("OMEGA_HDF_TRACE") && (++n <= 64 || n % 500 == 0))
+        if (getenv("OMEGA_HDF_TRACE") && (++n <= 64 || n % 500 == 0 || getenv("OMEGA_HDF_TRACE")[0] == '2'))
             { extern unsigned long native_frame_counter; printf("  HDF read #%ld lba %u vbl %lu\n", n, lba, native_frame_counter); }
     }
     return pread(hdf_fd, buffer, 512, (off_t)lba * 512) == 512 ? 0 : -1;

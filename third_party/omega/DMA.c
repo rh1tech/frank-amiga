@@ -1128,6 +1128,12 @@ static uint8_t slotPlane[SLOT_LAST + 1];
 // (copper-heavy lines: State of the Art's chunky part, colour per slot).
 static uint8_t slotCopperNext[SLOT_LAST + 1];
 static uint32_t slotNextKey = ~0u;
+// frank-amiga: the sprites whose DMA slots do anything on this line (see
+// spriteLiveMask()); the others' slots only offer themselves to the
+// blitter, so they may be skipped like a free slot. Castlevania AGA's
+// stages ran ~5000 sprite slots a frame one by one through the slow path.
+static uint8_t spriteLive, slotNextLive;
+static uint8_t spriteLiveMask(void);
 
 static int slotIsActive(void (*f)(), int h) {
     // The last slot of a short line too, so one table serves both lengths
@@ -1142,9 +1148,12 @@ static int slotIsActive(void (*f)(), int h) {
         f == audio0Cycle || f == audio1Cycle || f == audio2Cycle ||
         f == audio3Cycle)
         return 0;
-    if (f == spriteCycle)
-        return (chipset.dmaconr & 0x220) == 0x220 &&
-               internal.vPos >= OMEGA_SPRITE_FIRST_LINE;
+    if (f == spriteCycle) {
+        const unsigned n = (unsigned)(h - 0x15) >> 2;
+        return n < 8u && (chipset.dmaconr & 0x220) == 0x220 &&
+               internal.vPos >= OMEGA_SPRITE_FIRST_LINE &&
+               ((spriteLive >> n) & 1u);
+    }
     if (f == loresPlane1 || f == hiresPlane1)
         return lineBitplaneWindow && h >= fetchStart() &&
                h <= bitplaneLine.lastCycle;
@@ -1187,9 +1196,13 @@ static void slotNextUpdate(void) {
                          (uint32_t)lineAga << 3 | (uint32_t)(internal.fmode & 3) << 4 |
                          (uint32_t)((chipset.bplcon0 >> 6) & 1) << 6 |
                          (uint32_t)((internal.bitplaneMask >> 6) & 3) << 30;
-    if (key == slotNextKey)
+    // A sprite live at any point of the line stays so to its end: a write
+    // between its two slots must not cut its fetch short.
+    spriteLive = (uint8_t)(spriteLiveMask() | (internal.hPos ? spriteLive : 0u));
+    if (key == slotNextKey && spriteLive == slotNextLive)
         return;
     slotNextKey = key;
+    slotNextLive = spriteLive;
     void (**table)() = slotTable;
     int next = SLOT_LAST;
     int copperNext = SLOT_LAST;
@@ -1220,7 +1233,8 @@ static void slotNextUpdate(void) {
         // frank-amiga: 7/8 for a slot that only offers itself to the
         // Copper / the blitter (dmaCopperRun()).
         if (!plane)
-            plane = f == evenCycle ? SLOT_COPPER : f == oddCycle ? SLOT_BLITTER : 0;
+            plane = f == evenCycle ? SLOT_COPPER :
+                    f == oddCycle || (f == spriteCycle && !active) ? SLOT_BLITTER : 0;
         // A plane 2-6 slot that fetches nothing (plane disabled, or outside
         // the window) is free (planeN() -> freeCycle(); its data latch is
         // cleared once per line): the Copper's if even, the blitter's if
@@ -2448,6 +2462,27 @@ void dmaSpriteControlWritten(unsigned n) {
         spriteState[n] = SPRITE_WAIT;
     else if (internal.vPos == spriteVStart(r))
         spriteState[n] = SPRITE_ACTIVE;
+    // Live from now on (spriteLiveMask()): its slots go back in the tables.
+    if (!((spriteLive >> n) & 1u) && (spriteLiveMask() >> n) & 1u)
+        slotNextUpdate();
+}
+
+// Sprites whose slots act on this line: reading control words, showing
+// data, or waiting for a VSTART that is this line. The others' slots would
+// only find nothing to fetch (spriteCycle()), which they record here.
+static uint8_t spriteLiveMask(void) {
+    if ((chipset.dmaconr & 0x220) != 0x220 || internal.vPos < OMEGA_SPRITE_FIRST_LINE)
+        return 0;
+    uint8_t live = 0;
+    for (unsigned n = 0; n < 8; ++n) {
+        const uint8_t s = spriteState[n];
+        if (s == SPRITE_CONTROL || s == SPRITE_ACTIVE ||
+            internal.vPos == spriteVStart(spriteRegisters(n)))
+            live |= (uint8_t)(1u << n);
+        else if (!((spriteLive >> n) & 1u) || !internal.hPos)
+            spriteLineFetch[n] = SPRITE_FETCH_NONE;
+    }
+    return live;
 }
 
 static void spriteEventsClear(void) {

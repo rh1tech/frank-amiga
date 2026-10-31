@@ -53,6 +53,9 @@ static inline dvi_indexed_frame_t *__not_in_flash_func(dvi_next_record)(
 static volatile uint32_t frame_state;
 volatile uint32_t dvi_frames_shown;
 volatile uint32_t dvi_refreshes;
+/* Debug (SWD): the refreshes that showed no new frame (a repeat), and with
+ * bit 31 the frames dropped as the ring filled (denise_c1.c). */
+volatile uint32_t dvi_miss_log[32], dvi_miss_pos;
 
 bool __not_in_flash_func(dvi_display_frame_pending)(void) {
     return (__atomic_load_n(&frame_state, __ATOMIC_ACQUIRE) & FRAME_PENDING) != 0;
@@ -480,6 +483,8 @@ void SCAN_FUNC(denise_frame_start)(uint32_t frame) {
                                     false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         active_frame = (int)((state & 1u) ^ 1u);
         dvi_frames_shown++;
+    } else {
+        dvi_miss_log[dvi_miss_pos++ & 31u] = dvi_refreshes;
     }
     frame_rec[active_frame] = buf_rec[active_frame];
     __atomic_fetch_or(&scan_restart, 1u << active_frame, __ATOMIC_RELEASE);

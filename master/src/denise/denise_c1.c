@@ -810,13 +810,20 @@ static void C1_FUNC(c1Begin)(uint32_t layout, uint32_t size,
         dvi_display_weave_stop();
         // The previous frame may still wait for the next DVI frame boundary
         // (at most one display frame). Wait for the swap while core 0 keeps
-        // queueing; if the ring gets close to full first, skip this frame so
-        // the emulator never stalls. A finished frame is never discarded.
-        while (dvi_display_frame_pending() &&
-               ringFill(ring_head, ring_tail) < OMEGA_RING_SKIP_WORDS)
+        // queueing. frank-amiga: even with the ring full: the link then
+        // holds the slave back, which is a frame ahead anyway (its pacing
+        // follows the display). Skipping the frame instead dropped one and
+        // repeated the next a few refreshes later, a visible hitch every
+        // second or two: an AGA frame (Castlevania's stages, ~70 KB of
+        // messages) outgrows the ring while the last one waits.
+        while (dvi_display_frame_pending())
             AUDIO_SERVICE();
         // hostCaptureHold (set over SWD) freezes the displayed frame so it can
         // be dumped consistently; emulation keeps running.
+        if (dvi_display_frame_pending()) {
+            extern volatile uint32_t dvi_miss_log[32], dvi_miss_pos, dvi_refreshes;
+            dvi_miss_log[dvi_miss_pos++ & 31u] = dvi_refreshes | 0x80000000u;
+        }
         c1_image = dvi_display_frame_pending() || hostCaptureHold
                  ? NULL
                  : dvi_display_direct_acquire(&c1_record, &c1_prev_record,
