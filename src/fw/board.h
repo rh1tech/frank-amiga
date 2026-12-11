@@ -1,0 +1,40 @@
+// Board probes shared by the drivers (board.c).
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// pico-speccy's testPins(): the passive pull-down / pull-up levels of pin0 and
+// pin1 in bits 4..1 (pin0 PD, pin0 PU, pin1 PD, pin1 PU), bit 0 = "pin0 drives
+// pin1" (wired together), bit 5 = that was seen with pin0 driven high.
+// Takes ~130 ms; the pins are left deinitialised.
+int board_test_pins(uint32_t pin0, uint32_t pin1);
+
+// A free-running cycle counter of the calling core (the M33's DWT CYCCNT; the
+// PC host counts nanoseconds), for the core's profiler, and its rate.
+uint32_t board_cycles(void);
+uint32_t board_cycles_per_us(void);
+
+// The XIP cache's hit and access counters since the last call (both cores, flash
+// and PSRAM together: the RP2350 has one cache and one counter pair).
+void     board_xip_counts(uint32_t *hit, uint32_t *acc);
+// Musashi's hot handlers (m68kconf.h): the 68000's and the 68EC020's sets are
+// OVERLAY sections in one SRAM window (src/pico/ld/section_extra_post_data.incl);
+// this copies the set of cpu (AMIGA_CPU_*) in from flash.  Call with the CPU
+// stopped, from core 0, before amiga_reset().
+void     board_load_cpu_overlay(int cpu);
+// The PC profiler is frank-sdk's (~C prof~); video_pio.c polls this on core 1.
+static inline void board_pcprof_core1_poll(void) {}
+// System info.
+char     board_chip_package(void);        // 'A' (QFN60) or 'B' (QFN80)
+uint32_t board_cpu_mhz(void);
+int      board_vreg_mv(void);             // core voltage, mV
+int      board_temp_x10(void);            // the chip's sensor (uncalibrated), 0.1 C
+uint32_t board_free_heap(void);           // malloc's free blocks + the heap not yet taken, bytes
+
+#ifdef __cplusplus
+}
+#endif

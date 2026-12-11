@@ -9,3 +9,4 @@ ref/
 logs/
 .DS_Store
 assets/
+release/
