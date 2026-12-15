@@ -4,6 +4,7 @@ ref/
 *.uf2
 *.elf
 *.bin
+!roms/aros/*.bin
 *.adf
 *.rom
 logs/

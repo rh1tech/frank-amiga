@@ -94,7 +94,7 @@ static const char *base(const char *path) {
 
 /* ── shadows of the settings that are not a byte ─────────────────────── */
 
-static uint8_t sh_model, sh_bool[8];
+static uint8_t sh_model, sh_bool[8], sh_mouse;
 enum { B_CURSOR, B_VCENTRE, B_SKIP, B_LED, B_METER, B_SWAP };
 
 static void sync_shadows(void) {
@@ -105,6 +105,9 @@ static void sync_shadows(void) {
     sh_bool[B_LED] = Config::disk_led;
     sh_bool[B_METER] = Config::meter;
     sh_bool[B_SWAP] = Config::joy_swap;
+    sh_mouse = (uint8_t)((Config::mouse_sens + 32) / 64);
+    if (sh_mouse < 1) sh_mouse = 1;
+    if (sh_mouse > 10) sh_mouse = 10;
 }
 
 /* A cold start with the configuration as it now is (behind the menu). */
@@ -128,6 +131,10 @@ static const ui_option_t opt_model[] = {
 
 static void model_changed(void) {
     Config::machine = sh_model;
+    /* the Kickstart that goes with it, when the card has one: an A500 left
+     * with the A1200's AROS crashes most demos */
+    const char *k = machine_match_kick();
+    if (k) printf("Model %s: Kickstart %s\n", machine_name(), k);
     restart(machine_name());
 }
 
@@ -180,7 +187,8 @@ static void pick_build(ui_dynrows_t *d, const char *dir, const char *none, const
     int n = 0;
     while (n < PICK_MAX - pick_builtin && f_readdir(&dd, &fi) == FR_OK && fi.fname[0]) {
         if (fi.fattrib & (AM_DIR | AM_HID) || fi.fname[0] == '.') continue;
-        if (!strcasecmp(fi.fname, "ext.rom") || strstr(fi.fname, "aros-ext")) continue;
+        if (!strcasecmp(fi.fname, "ext.rom") || strstr(fi.fname, "aros-ext") || strstr(fi.fname, "-ext.bin"))
+            continue;   /* extended ROMs: they go with their Kickstarts */
         snprintf(pick_names[n], PICK_NAME, "%s", fi.fname);
         n++;
     }
@@ -209,6 +217,7 @@ static void kick_build(ui_dynrows_t *d) {
     pick_builtin = 0;
     ui_dyn_clear(d);
     for (unsigned i = 0; i < builtin_rom_count; i++) {
+        if (!strcmp(builtin_roms[i].machine, "-")) continue;   /* an extended ROM: goes with its Kickstart */
         const bool cur = Config::kick == builtin_roms[i].id;
         char lbl[64];
         snprintf(lbl, sizeof lbl, "%s (built in)", builtin_roms[i].label);
@@ -334,6 +343,8 @@ static const ui_option_t *const unused_opt_audio __attribute__((unused)) = opt_a
 
 static void cursor_changed(void) { Config::CursorAsJoy = sh_bool[B_CURSOR]; }
 static void swap_changed(void) { Config::joy_swap = sh_bool[B_SWAP]; }
+/* Mouse speed 1..10: a quarter of the mouse's counts a step (4: 1:1) */
+static void mouse_changed(void) { Config::mouse_sens = (uint16_t)(sh_mouse * 64); }
 
 static void video_changed(void) {
     Config::vcentre = sh_bool[B_VCENTRE];
@@ -408,15 +419,48 @@ static const ui_node_t audio_kids[] = {
 static const ui_node_t input_kids[] = {
     UI_BOOL("Arrow keys as joystick", &sh_bool[B_CURSOR], cursor_changed),
     UI_BOOL("Swap the pads' ports",   &sh_bool[B_SWAP], swap_changed),
+    UI_INT ("Mouse speed",            &sh_mouse, 1, 10, 1, mouse_changed),
+    UI_BOOL("Invert mouse Y",         &Config::mouse_invert, NULL),
 };
 
+static const ui_option_t opt_crt[] = {
+    { "Off", 0, NULL }, { "Scanlines", 1, NULL }, { "Scanlines + grille", 2, "Grille" },
+};
+/* the CRT look (frank-nes's): the HSTX output's */
+static bool has_crt(void) {
+#if defined(VIDEO_PIO) || AMIGA_COMPOSITE
+    return false;
+#else
+    return !video_is_vga();
+#endif
+}
+static bool crt_on(void) { return Config::crt != 0; }
+
+static const ui_option_t opt_tv[] = { { "PAL (50 Hz)", 0, "PAL" }, { "NTSC (60 Hz)", 1, "NTSC" } };
+static bool is_composite(void) { return AMIGA_COMPOSITE; }
+static bool not_composite(void) { return !AMIGA_COMPOSITE; }
+static void tv_changed(void) {
+    settings_save();
+    say("TV system: restarting the board...");
+    ui_flush_dirty();
+    sleep_ms(300);
+    frank_reboot_clean(false);
+}
+
 static const ui_node_t display_kids[] = {
-    UI_RADIO("Video mode",        &sh_vmode, opt_vmode, vmode_changed),
+    { "Video mode", K_RADIO, UI_COUNT(opt_vmode), &sh_vmode, opt_vmode, NULL, not_composite,
+      NULL, NULL, NULL, 0, 0, 0, NULL, NULL, vmode_changed },
+    { "TV system", K_RADIO, UI_COUNT(opt_tv), &Config::tv_ntsc, opt_tv, NULL, is_composite,
+      NULL, NULL, NULL, 0, 0, 0, NULL, NULL, tv_changed },
     UI_RADIO("Position",          &Config::hpos, opt_hpos, settings_apply_video),
     UI_BOOL("Centre vertically",  &sh_bool[B_VCENTRE], video_changed),
     UI_BOOL("Skip late frames",   &sh_bool[B_SKIP], video_changed),
     UI_BOOL("Drive icon",         &sh_bool[B_LED], video_changed),
     UI_BOOL("Performance meter",  &sh_bool[B_METER], video_changed),
+    { "CRT effect", K_RADIO, UI_COUNT(opt_crt), &Config::crt, opt_crt, NULL, has_crt,
+      NULL, NULL, NULL, 0, 0, 0, NULL, NULL, settings_apply_video },
+    { "Scanlines", K_INT, 0, &Config::crt_strength, NULL, NULL, has_crt,
+      NULL, NULL, NULL, 0, 10, 1, NULL, crt_on, settings_apply_video },
 };
 
 static const ui_node_t root[] = {

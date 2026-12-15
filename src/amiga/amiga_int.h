@@ -225,9 +225,14 @@ static inline uint16_t chip_rw(uint32_t addr) {
 // chip_ww (the blitter, the disk), the blitter's clear / copy path (blitter.c,
 // which writes chip RAM itself); a bulk change (reset, a snapshot) drops them
 // (copper_reset).  Two windows: a demo alternating two lists (Roots' zigzag
-// part) has both mirrored.
+// part) has both mirrored.  A build short of SRAM (PIO HDMI beside PIO-USB,
+// the Z0) has one 4 KB window: longer lists come through the read-ahead.
+#ifndef COP_MIR_N
 #define COP_MIR_N    2
+#endif
+#ifndef COP_MIR_SIZE
 #define COP_MIR_SIZE 12288
+#endif
 #define COP_MIR_NONE 0x80000000u            // no window: off - lo is huge for any chip offset
 extern uint8_t  cop_mir[COP_MIR_N][COP_MIR_SIZE];
 extern uint32_t cop_mir_lo[COP_MIR_N];      // chip offset of each window, or COP_MIR_NONE

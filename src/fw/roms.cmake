@@ -36,6 +36,15 @@ set(AMIGA_BUILTIN_ROMS
     "ks31a12|Kickstart 3.1|A1200|Kickstarts/PUAE Bios/kick40068.A1200"
     "ks31cd32|Kickstart 3.1|CD32|Kickstarts/PUAE Bios/kick40060.CD32"
     "cd32ext|CD32 extended ROM|-|Kickstarts/PUAE Bios/kick40060.CD32.ext")
+# AROS, the free Kickstart replacement (roms/aros/, AROS Public License): in
+# every image, from git, offered when there is no other Kickstart. Its extended
+# ROM goes with it (machine.cpp). AMIGA_AROS=OFF leaves both out.
+option(AMIGA_AROS "Build the AROS ROMs in" ON)
+if(AMIGA_AROS)
+    list(APPEND AMIGA_BUILTIN_ROMS
+        "aros|AROS|A500,A500+,A600,A1200,CD32|${CMAKE_CURRENT_LIST_DIR}/../../roms/aros/aros-amiga-m68k-rom.bin"
+        "arosext|AROS extended ROM|-|${CMAKE_CURRENT_LIST_DIR}/../../roms/aros/aros-amiga-m68k-ext.bin")
+endif()
 
 function(amiga_builtin_roms target)
     set(gen ${CMAKE_BINARY_DIR}/gen)
@@ -50,6 +59,9 @@ function(amiga_builtin_roms target)
         list(GET f 2 machine)
         list(GET f 3 file)
         set(path "${ROMS_DIR}/${file}")
+        if(IS_ABSOLUTE "${file}")
+            set(path "${file}")
+        endif()
         if(NOT EXISTS "${path}")
             message(WARNING "built-in ROM ${label}: ${path} not found - left out")
             continue()

@@ -118,6 +118,142 @@ bool machine_a600_2mb_ok(void) { return s_chip_area >= 2048 * KB; }
 const char *machine_name(void) { return machine_model_name(Config::machine); }
 int machine_model(void) { return Config::machine; }
 
+// A ROM file by its first 32 bytes: a Kickstart image (0x1111 or 0x1114, then
+// a JMP; an encrypted one, Amiga Forever's that need rom.key, is not), AROS's
+// ROM or its extended ROM by the names AROS puts at 0x18. `version`: the
+// Kickstart's (34 = 1.3, 37 = 2.0x, 40 = 3.1).
+enum { ROM_NONE, ROM_KICK, ROM_AROS, ROM_AROS_EXT };
+static int rom_kind(const uint8_t *h, int *version) {
+    if (h[0] != 0x11 || (h[1] != 0x11 && h[1] != 0x14) || h[2] != 0x4E || h[3] != 0xF9) return ROM_NONE;
+    if (version) *version = h[12] << 8 | h[13];
+    if (!memcmp(h + 0x18, "AROS EXT", 8)) return ROM_AROS_EXT;
+    if (!memcmp(h + 0x18, "AROS ROM", 8)) return ROM_AROS;
+    return ROM_KICK;
+}
+
+static int rom_file_kind(const char *path, int *version) {
+    FIL f;
+    uint8_t h[32];
+    UINT n = 0;
+    if (f_open(&f, path, FA_READ) != FR_OK) return ROM_NONE;
+    const FSIZE_t size = f_size(&f);
+    if (f_read(&f, h, sizeof h, &n) != FR_OK) n = 0;
+    f_close(&f);
+    if (n != sizeof h || (size != 256 * KB && size != 512 * KB)) return ROM_NONE;
+    return rom_kind(h, version);
+}
+
+// The extended ROM that goes with the Kickstart in `dir`: ext.rom beside any
+// ROM; beside AROS also its own (aros-ext.bin, as the two-chip build names it,
+// or any file that is one: aros-amiga-m68k-ext.bin, as AROS ships it).
+static std::string ext_rom_path(const std::string &dir, bool aros) {
+    FILINFO fi;
+    if (f_stat((dir + "ext.rom").c_str(), &fi) == FR_OK && fi.fsize == 512 * KB) return dir + "ext.rom";
+    if (!aros) return "";
+    if (f_stat((dir + "aros-ext.bin").c_str(), &fi) == FR_OK && fi.fsize == 512 * KB) return dir + "aros-ext.bin";
+    static FFDIR d;
+    if (f_opendir(&d, dir.c_str()) != FR_OK) return "";
+    std::string found;
+    while (found.empty() && f_readdir(&d, &fi) == FR_OK && fi.fname[0])
+        if (!(fi.fattrib & AM_DIR) && fi.fsize == 512 * KB &&
+            rom_file_kind((dir + fi.fname).c_str(), nullptr) == ROM_AROS_EXT)
+            found = dir + fi.fname;
+    f_closedir(&d);
+    return found;
+}
+
+// The Kickstart to take from /amiga/kick/ when the chosen one is not there and
+// no Kickstart of the build machine's is built in (a fresh card: no ini, no
+// kick.rom, the ROMs under their own names). By its version for the model:
+// 1.3 (34) for the A500, 2.0x (37) for the A500+ and A600, 3.x (39+) in 512 KB
+// for the A1200 and CD32, AROS last; the first by name of the best. Not saved:
+// F12 Machine shows it, and saves when a ROM is picked.
+// How well a Kickstart suits the model: 5 its own (1.3 for the A500, 2.0x for
+// the A500+ and A600, a 512 KB 3.x for the A1200 and CD32), 4 one that runs
+// it (AROS on the A1200 and CD32), 2-3 the rest, 1 AROS on the others (most
+// of their demos and games want Commodore's)
+static bool aga(void) { return Config::machine == MACHINE_A1200 || Config::machine == MACHINE_CD32; }
+static int kick_score(int kind, int v, uint32_t size) {
+    if (kind == ROM_AROS) return aga() ? 4 : 1;
+    switch (Config::machine) {
+    case MACHINE_A500:  return v == 34 ? 5 : v < 34 ? 4 : v <= 37 ? 3 : 2;
+    case MACHINE_A500P:
+    case MACHINE_A600:  return v == 37 ? 5 : v >= 38 && v <= 40 ? 4 : v == 34 ? 3 : 2;
+    default:            return v >= 39 && v <= 47 && size == 512 * KB ? 5 : size == 512 * KB ? 3 : 2;
+    }
+}
+
+// The card's best Kickstart for the model (path, score), the first by name of it
+static int best_card_kick(std::string &best) {
+    static FFDIR d;
+    static FILINFO fi;
+    best.clear();
+    if (f_opendir(&d, AMIGA_HOME "/kick") != FR_OK) return 0;
+    std::string best_name;
+    int best_score = 0;
+    while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+        if (fi.fattrib & (AM_DIR | AM_HID) || fi.fname[0] == '.') continue;
+        const std::string path = std::string(AMIGA_HOME "/kick/") + fi.fname;
+        int v = 0;
+        const int kind = rom_file_kind(path.c_str(), &v);
+        if (kind != ROM_KICK && kind != ROM_AROS) continue;
+        const int score = kick_score(kind, v, (uint32_t)fi.fsize);
+        if (score > best_score || (score == best_score && strcasecmp(fi.fname, best_name.c_str()) < 0)) {
+            best_score = score;
+            best = path;
+            best_name = fi.fname;
+        }
+    }
+    f_closedir(&d);
+    return best_score;
+}
+
+static bool kick_autopick(void) {
+    std::string best;
+    if (!best_card_kick(best)) return false;
+    printf("Kickstart: %s (from %s/kick)\n", best.c_str(), AMIGA_HOME);
+    Config::kick = "sd";
+    Config::kick_file = best;
+    return true;
+}
+
+// The model changed (F12 Machine): a Kickstart of the card's that suits it
+// better than the chosen one (AROS, or a ROM of another model) is taken - an
+// A500 with the A1200's AROS crashes most demos. Its name, or NULL: kept.
+const char *machine_match_kick(void) {
+    int now = 5;   /* a ROM built in from ROMS_DIR: the builder's choice */
+    if (Config::kick == "sd") {
+        int v = 0;
+        const int kind = rom_file_kind(Config::kick_file.c_str(), &v);
+        FILINFO fi;
+        const uint32_t size = f_stat(Config::kick_file.c_str(), &fi) == FR_OK ? (uint32_t)fi.fsize : 0;
+        now = kind == ROM_NONE ? 0 : kick_score(kind, v, size);
+    } else if (Config::kick == "aros") {
+        now = aga() ? 4 : 1;
+    }
+    std::string best;
+    const int score = best_card_kick(best);
+    if (score < 4 || score <= now) return nullptr;
+    Config::kick = "sd";
+    Config::kick_file = best;
+    static std::string name;
+    name = best.substr(best.find_last_of('/') + 1);
+    return name.c_str();
+}
+
+// The built-in ROM to fall back on when the chosen one is not there: the first
+// Kickstart built in from the build machine's ROMS_DIR. Never AROS: that one is
+// offered (welcome_error) or picked.
+static const builtin_rom_t *builtin_fallback(void) {
+    for (unsigned i = 0; i < builtin_rom_count; i++) {
+        const builtin_rom_t *r = &builtin_roms[i];
+        if (strcmp(r->machine, "-") && strcmp(r->id, "aros")) return r;
+    }
+    return nullptr;
+}
+
+bool machine_aros_built_in(void) { return builtin_rom_find("aros") != nullptr; }
+
 bool machine_select_rom(amiga_config_t *cfg) {
     select_model(cfg);
     s_fast_size = cfg->fast_size;
@@ -130,16 +266,19 @@ bool machine_select_rom(amiga_config_t *cfg) {
     cfg->nvram = nvram_get(cfg->akiko);
     cfg->ext_rom = NULL;
     cfg->ext_size = 0;
+    if (Config::kick == "sd" ? rom_file_kind(Config::kick_file.c_str(), nullptr) == ROM_NONE
+                             : !builtin_rom_find(Config::kick.c_str())) {
+        if (!builtin_fallback()) kick_autopick();
+    }
     if (Config::kick == "sd") {
         const std::string &path = Config::kick_file;
         const uint32_t rs = load_file(path.c_str(), s_rom_buf, 512 * KB);
         if (rs == 256 * KB || rs == 512 * KB) {
             cfg->rom = s_rom_buf;
             cfg->rom_size = rs;
-            const std::string dir = path.substr(0, path.find_last_of('/') + 1);
-            uint32_t es = load_file((dir + "ext.rom").c_str(), s_ext_buf, 512 * KB);
-            // frank-amiga: the two-chip build's name for AROS's extended ROM
-            if (es != 512 * KB) es = load_file((dir + "aros-ext.bin").c_str(), s_ext_buf, 512 * KB);
+            const std::string ext = ext_rom_path(path.substr(0, path.find_last_of('/') + 1),
+                                                 rom_kind(s_rom_buf, nullptr) == ROM_AROS);
+            const uint32_t es = ext.empty() ? 0 : load_file(ext.c_str(), s_ext_buf, 512 * KB);
             if (es == 512 * KB) { cfg->ext_rom = s_ext_buf; cfg->ext_size = es; }
             s_file_name = path.substr(path.find_last_of('/') + 1);
             s_rom_name = s_file_name.c_str();
@@ -147,15 +286,15 @@ bool machine_select_rom(amiga_config_t *cfg) {
         }
     }
     const builtin_rom_t *r = builtin_rom_find(Config::kick.c_str());
-    if (!r && builtin_rom_count) r = &builtin_roms[0];
+    if (!r) r = builtin_fallback();
     if (!r) return false;
     cfg->rom = r->data;
     cfg->rom_size = r->size;
     s_rom_name = r->label;
-    if (cfg->akiko) {                           // the CD32's extended ROM goes with its Kickstart
-        const builtin_rom_t *e = builtin_rom_find("cd32ext");
-        if (e) { cfg->ext_rom = e->data; cfg->ext_size = e->size; }
-    }
+    // the extended ROMs that go with their Kickstarts: AROS's, the CD32's
+    const builtin_rom_t *e = !strcmp(r->id, "aros") ? builtin_rom_find("arosext")
+                           : cfg->akiko ? builtin_rom_find("cd32ext") : nullptr;
+    if (e) { cfg->ext_rom = e->data; cfg->ext_size = e->size; }
     return true;
 }
 
@@ -1324,14 +1463,17 @@ static bool file_crc(const char *path, uint32_t size_a, uint32_t size_b, uint32_
 bool machine_rom_crcs(const std::string &kick, const std::string &file, uint32_t *rom, uint32_t *ext) {
     *rom = *ext = 0;
     if (kick == "sd" && file_crc(file.c_str(), 256 * KB, 512 * KB, rom)) {
-        const std::string dir = file.substr(0, file.find_last_of('/') + 1);
-        if (!file_crc((dir + "ext.rom").c_str(), 512 * KB, 512 * KB, ext)) *ext = 0;
+        const std::string e = ext_rom_path(file.substr(0, file.find_last_of('/') + 1),
+                                           rom_file_kind(file.c_str(), nullptr) == ROM_AROS);
+        if (e.empty() || !file_crc(e.c_str(), 512 * KB, 512 * KB, ext)) *ext = 0;
         return true;
     }
     const builtin_rom_t *r = builtin_rom_find(kick.c_str());
-    if (!r && builtin_rom_count) r = &builtin_roms[0];
+    if (!r) r = builtin_fallback();
     if (!r) return false;
     *rom = amiga_crc32(0, r->data, r->size);
+    if (!strcmp(r->id, "aros") && (r = builtin_rom_find("arosext")) != nullptr)
+        *ext = amiga_crc32(0, r->data, r->size);
     return true;
 }
 

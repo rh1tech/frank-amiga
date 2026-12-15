@@ -29,7 +29,7 @@ static uint32_t pc;
 // ~2.8 ms of the 9 ms its copper took.  COP1LC itself is no guide: Roots and
 // Arte start with a stub that jumps to the real list.
 uint8_t  cop_mir[COP_MIR_N][COP_MIR_SIZE];
-uint32_t cop_mir_lo[COP_MIR_N] = { COP_MIR_NONE, COP_MIR_NONE };
+uint32_t cop_mir_lo[COP_MIR_N] = { [0 ... COP_MIR_N - 1] = COP_MIR_NONE };
 // The CPU's own chip RAM writes (the opcode handlers', m68krun.h) and the
 // blitter's clears come to the mirror only for the 4 KB pages marked here: a bit
 // a page with bytes of a window (the read-ahead too) in it, at every address

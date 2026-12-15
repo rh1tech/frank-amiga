@@ -58,8 +58,11 @@ static const amiga_row_t *fb;
 // Two pixels a word, the widest mode's line (800); the black either side of a
 // framebuffer row is never written.
 #define LINE_WORDS 400
-static uint32_t linebuf[2][LINE_WORDS];
+// linebuf[row & 1] a row's; [2] the second line of an interlaced row, whose
+// first is still going out of [row & 1] while it is expanded
+static uint32_t linebuf[3][LINE_WORDS];
 static int last_row = -1;          // the row linebuf[last_row & 1] holds
+static uint32_t *next_px;          // the buffer the line being prepared goes out of
 static uint32_t black_line[LINE_WORDS];         // a picture line outside the window (SRAM: DMA)
 // Command lists, by line parity: the one for line L is written while line L-1
 // plays from the other.  Every control period is a RAW run, one word per pixel
@@ -107,6 +110,55 @@ static void __not_in_flash_func(expand_line)(uint32_t *dst, const amiga_row_t *r
     }
 }
 
+// The CRT look (video_set_crt, frank-nes's): the second output line of a
+// row a darker copy of the first (a scanline), and with the grille the
+// output columns tinted red, green, blue in turn (each keeps its primary,
+// the other two at 3/4). On the expanded words - two 0x0RGB pixels each -
+// with shifts and masks, no tables: the dark line is f/8 of the bright one,
+// f = 4a + 2b + c, as (w >> 1 & a) + (w >> 2 & b) + (w >> 3 & c). Not on an
+// interlaced row (the menus', the Amiga's interlace): its lines differ.
+static uint32_t crt_m1, crt_m2, crt_m3;      // the dark line's masks (0: that term off)
+static volatile bool crt_dark, crt_grille;
+static const uint32_t grille_mask[3] = {      // what >> 2 takes off, by word % 3
+    // pixels 6k .. 6k+5 tinted R G B R G B, a word two of them (the left one
+    // low); a tint takes a quarter off its other two channels
+    0x03030033u,   // R | G
+    0x00330330u,   // B | R
+    0x03300303u,   // G | B
+};
+
+void video_set_crt(int mode, int strength) {
+    if (strength < 0) strength = 0;
+    if (strength > 10) strength = 10;
+    // frank-nes's 1 - 0.07 a step, in eighths: 8 (none) .. 2
+    int f = (8 * (100 - 7 * strength) + 50) / 100;
+    if (f < 2) f = 2;
+    if (mode == 0 || f >= 8) { crt_dark = false; crt_grille = mode == 2; return; }
+    crt_m1 = f & 4 ? 0x07770777u : 0;
+    crt_m2 = f & 2 ? 0x03330333u : 0;
+    crt_m3 = f & 1 ? 0x01110111u : 0;
+    crt_grille = mode == 2;
+    crt_dark = true;
+}
+
+static void __not_in_flash_func(crt_dark_copy)(uint32_t *d, const uint32_t *s, int n) {
+    const uint32_t m1 = crt_m1, m2 = crt_m2, m3 = crt_m3;
+    for (int x = 0; x < n; x++) {
+        const uint32_t w = s[x];
+        d[x] = (w >> 1 & m1) + (w >> 2 & m2) + (w >> 3 & m3);
+    }
+}
+
+static void __not_in_flash_func(crt_tint)(uint32_t *d, int n) {
+    int x = 0;
+    for (; x + 3 <= n; x += 3) {
+        d[x] -= d[x] >> 2 & grille_mask[0];
+        d[x + 1] -= d[x + 1] >> 2 & grille_mask[1];
+        d[x + 2] -= d[x + 2] >> 2 & grille_mask[2];
+    }
+    for (int k = 0; x < n; x++, k++) d[x] -= d[x] >> 2 & grille_mask[k];
+}
+
 // The framebuffer row output line `l` shows (sub = its upper / lower line), or
 // -1: a black line, or not a picture line at all.
 static inline int __not_in_flash_func(fb_out)(uint32_t l, int *sub) {
@@ -138,24 +190,30 @@ static uint32_t __not_in_flash_func(build_cmd)(uint32_t *d, uint32_t l) {
     const uint32_t vs = vsync ? 0u : 1u;
     uint32_t *p = d;
     p = raw_run(p, H_FP, sync_word[vs << 1 | 1]);
-#if AMIGA_DVI
-    // frank-amiga, the DVI build: control periods only around the pixels - no
-    // data island, no video preamble or guard band (older DVI monitors lose
-    // the signal over them), no HDMI sound
+#if !AMIGA_DVI
+    if (!video_plain_dvi) {
+        *p++ = HSTX_CMD_RAW | HDMI_ISLAND_PX;
+        hdmi_audio_island(p, active ? 0 : l + 1, vsync); p += HDMI_ISLAND_PX;
+        p = raw_run(p, H_SYNC - HDMI_ISLAND_PX, sync_word[vs << 1]);
+        if (active) {
+            p = raw_run(p, H_BP - HDMI_VLEAD_PX, SYNC_V1_H1);
+            *p++ = HSTX_CMD_RAW | HDMI_VLEAD_PX;
+            for (int i = 0; i < HDMI_VLEAD_PX; i++) *p++ = hdmi_video_lead[i];
+            *p++ = HSTX_CMD_TMDS | H_ACTIVE;
+        } else {
+            p = raw_run(p, H_BP + H_ACTIVE, sync_word[vs << 1 | 1]);
+        }
+        return (uint32_t)(p - d);
+    }
+#endif
+    // DVI (the DVI build, or plain DVI asked for at run time: video_plain_dvi):
+    // control periods only around the pixels - no data island, no video
+    // preamble or guard band (older DVI monitors lose the signal over them),
+    // no HDMI sound
     p = raw_run(p, H_SYNC, sync_word[vs << 1]);
     if (active) {
         p = raw_run(p, H_BP, SYNC_V1_H1);
         *p++ = HSTX_CMD_TMDS | H_ACTIVE;
-#else
-    *p++ = HSTX_CMD_RAW | HDMI_ISLAND_PX;
-    hdmi_audio_island(p, active ? 0 : l + 1, vsync); p += HDMI_ISLAND_PX;
-    p = raw_run(p, H_SYNC - HDMI_ISLAND_PX, sync_word[vs << 1]);
-    if (active) {
-        p = raw_run(p, H_BP - HDMI_VLEAD_PX, SYNC_V1_H1);
-        *p++ = HSTX_CMD_RAW | HDMI_VLEAD_PX;
-        for (int i = 0; i < HDMI_VLEAD_PX; i++) *p++ = hdmi_video_lead[i];
-        *p++ = HSTX_CMD_TMDS | H_ACTIVE;
-#endif
     } else {
         p = raw_run(p, H_BP + H_ACTIVE, sync_word[vs << 1 | 1]);
     }
@@ -183,17 +241,30 @@ static void __not_in_flash_func(dma_irq)(void) {
         // line shows the expansion its first made (but an interlaced row's, whose
         // two lines differ): half the expanding for a 2x mode, ~4% of core 1.
         // The buffer stays untouched meanwhile: the next row goes to the other.
+        // An interlaced row's second line goes to linebuf[2]: [row & 1] still
+        // sends its first (the two lines differ), and the next row's lines go
+        // to the other.
         int sub;
         const int row = fb_out(v_line, &sub);
-        if (row >= 0 && (sub == 0 || row != last_row || fb[row].mode == AMIGA_ROW_LACE4)) {
+        next_px = black_line;
+        if (row >= 0) {
+            const bool lace = fb[row].mode == AMIGA_ROW_LACE4;
+            const bool dark = crt_dark && !lace && sub;   // the CRT look's scanline
             const video_window_t *w = video_window();
-            expand_line(linebuf[row & 1] + w->x / 2, &fb[row], sub, w->col, w->cols);
-            last_row = row;
+            uint32_t *buf = linebuf[lace && sub ? 2 : row & 1];
+            if (sub == 0 || row != last_row || lace) {
+                expand_line(buf + w->x / 2, &fb[row], dark ? 0 : sub, w->col, w->cols);
+                if (crt_grille && !lace) crt_tint(buf + w->x / 2, w->cols);
+                last_row = row;
+            }
+            if (dark) {   // a darker copy of the row's first line, sent while that one is
+                crt_dark_copy(linebuf[2] + w->x / 2, buf + w->x / 2, w->cols);
+                buf = linebuf[2];
+            }
+            next_px = buf;
         }
     } else {
-        int sub;
-        const int row = fb_out(v_line, &sub);
-        c->read_addr = row >= 0 ? (uintptr_t)linebuf[row & 1] : (uintptr_t)black_line;
+        c->read_addr = (uintptr_t)next_px;
         c->transfer_count = H_ACTIVE / 2;
         cmd_posted = false;
     }

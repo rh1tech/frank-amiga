@@ -26,16 +26,22 @@ void video_select(void) {
 
 bool video_is_vga(void) { return vga; }
 
+volatile bool video_plain_dvi = AMIGA_DVI;
+static bool dvi_forced;
+void video_set_dvi(bool dvi) { video_plain_dvi = dvi || dvi_forced || AMIGA_DVI; }
+void frank_video_force_dvi(void) { dvi_forced = true; video_plain_dvi = true; }
+bool frank_video_dvi_forced(void) { return dvi_forced || AMIGA_DVI; }
+bool video_del_at_power_on(void) { return dvi_forced; }
+
 const char *video_out_name(void) {
     if (vga) return "VGA";
-#if AMIGA_DVI && defined(VIDEO_PIO)
-    return "DVI (PIO)";
-#elif AMIGA_DVI
-    return "DVI";
-#elif defined(VIDEO_PIO)
-    return "HDMI (PIO)";
+#if AMIGA_COMPOSITE
+    return "Composite";
+#endif
+#if defined(VIDEO_PIO)
+    return video_plain_dvi ? "DVI (PIO)" : "HDMI (PIO)";
 #else
-    return "HDMI";
+    return video_plain_dvi ? "DVI" : "HDMI";
 #endif
 }
 
@@ -54,6 +60,9 @@ int video_set_mode(int vm, int mhz) {
     }
     vmode = vm;
     video_mode_window(&video_cur_timing, vhpos, &video_cur_window);
+#if AMIGA_COMPOSITE
+    video_composite_window();            // the field's 320x240, whatever the mode
+#endif
     return vm;
 }
 
@@ -61,6 +70,9 @@ int video_mode(void) { return vmode; }
 
 void video_set_hpos(int hpos) {
     vhpos = hpos;
+#if AMIGA_COMPOSITE
+    return;                             // its window is its own (the framebuffer moves for Wide)
+#endif
     video_window_t w;
     video_mode_window(&video_cur_timing, hpos, &w);
     video_cur_window.col = w.col;       // the only field a position moves

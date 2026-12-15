@@ -116,24 +116,28 @@ static void __not_in_flash_func(build_line)(void) {
     const bool picture = active && out >= 0 && out < 2 * w->rows;
     uint16_t *it = items[slot];
     int n = 0;
-    const uint8_t kind = (uint8_t)(vsync | active << 1 | picture << 2);
+#if AMIGA_DVI
+    const bool dvi = true;
+#else
+    const bool dvi = video_plain_dvi;
+#endif
+    const uint8_t kind = (uint8_t)(vsync | active << 1 | picture << 2 | dvi << 3);
     if (slot_kind[slot] != kind) {
         slot_kind[slot] = kind;
-#if AMIGA_DVI
-        tl_blank_dvi(&tl, it, vsync);
-#else
-        tl_blank(&tl, it, vsync, active);
-#endif
+        if (dvi) tl_blank_dvi(&tl, it, vsync);
+        else     tl_blank(&tl, it, vsync, active);
         if (!active) tl_active_blank(&tl, it, vsync);
         else         tl_active_black(&tl, it, picture);
     }
 #if AMIGA_DVI
     (void)page;                      // the DVI build: no island (tl_blank_dvi), no sound
 #else
-    uint8_t nib[32][3];
-    const int id = hdmi_audio_packet(nib, active ? 0 : (uint32_t)v + 1, vsync);
-    if (id >= 0) tl_island_fixed(&tl, it, id, vsync);
-    else         tl_island_audio(&tl, it, page, &n, nib);
+    if (!dvi) {                      // plain DVI at run time: no island either
+        uint8_t nib[32][3];
+        const int id = hdmi_audio_packet(nib, active ? 0 : (uint32_t)v + 1, vsync);
+        if (id >= 0) tl_island_fixed(&tl, it, id, vsync);
+        else         tl_island_audio(&tl, it, page, &n, nib);
+    }
 #endif
     if (picture) {
         tl.L.col = w->col;           // Picture position may move a 640x480 window
@@ -312,3 +316,6 @@ uint32_t hdmi_frame_lines(void) { return pace_lines; }
 uint32_t hdmi_late_lines(void) { return late; }
 uint32_t hdmi_stalled_lines(void) { return stalls; }
 void hdmi_core1_cycles(uint32_t *irq, uint32_t *enc) { *irq = irq_cyc; *enc = enc_cyc; }
+
+// The CRT look: the HSTX output's only (video.h)
+void video_set_crt(int mode, int strength) { (void)mode, (void)strength; }

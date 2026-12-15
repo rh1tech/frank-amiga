@@ -77,6 +77,7 @@ static void core1_main(void) {
 
 void fw_service(void) {
     input_poll();
+    settings_dvi_check();            // DEL held at power-on (frank_input)
     frank_console_poll(NULL, console_cmd);
     console_cmds_tick();
     frank_prof_dump_if_done();       // ~C prof~: the samples, once taken
@@ -99,6 +100,9 @@ int main(void) {
     video_set_mode(settings_video_mode(), mhz);
     printf("frank-amiga %s: %d MHz, card %s, video %s mode %d\n", FW_VERSION, mhz,
            card ? "ok" : "none", video_out_name(), video_mode());
+#if AMIGA_COMPOSITE
+    video_composite_ntsc(settings_tv_ntsc());
+#endif
     // core 1 on SCRATCH_X (4 KB, pico-amiga's): main RAM is the framebuffer's
     multicore_launch_core1(core1_main);
     input_init();
@@ -116,9 +120,18 @@ int main(void) {
     machine_init(ps + CHIP_AREA, ps + CHIP_AREA + 512 * KB, hi + MISC,
                  AMIGA_MEM - (CHIP_AREA + 1 * MB) - MISC, CHIP_AREA);
 
-    if (!machine_select_rom(&cfg)) {
-        welcome_no_rom(card);        // says what is missing; never returns
+    // No Kickstart: the error screen, and the card looked at again every second
+    // (put in, swapped, or a ROM uploaded to it); the Amiga starts once there is
+    // one, or with AROS (built in) when the user says so. That choice is saved
+    // when there is a card, as F12 Machine saves one.
+    while (!machine_select_rom(&cfg)) {
+        if (welcome_error(card, machine_aros_built_in()) == WELCOME_START_AROS) {
+            settings_use_aros(card);
+            continue;
+        }
+        if (fw_card_remount()) settings_load();
     }
+    welcome_error_done();
     cfg.framebuffer = fb;
     cfg.audio_ring = audio_ring;
     cfg.audio_frames = AUDIO_FRAMES;

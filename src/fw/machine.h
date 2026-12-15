@@ -35,6 +35,8 @@ uint32_t machine_fast_size(void);
 // and no slow RAM, so slow_ram must be chip_ram + 512 KB (PSRAM: one 1 MB
 // area).  False when there is no ROM at all.
 bool machine_select_rom(amiga_config_t *cfg);
+const char *machine_match_kick(void);   // the model changed: a card Kickstart that suits it, taken (its name), or NULL
+bool machine_aros_built_in(void);   // AROS is in the image (roms/aros), to offer
 // The menu changed Config::kick or Config::machine: swap the ROM and the model
 // in and hard-reset the Amiga.
 bool machine_apply_kickstart(void);

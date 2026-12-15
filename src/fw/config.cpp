@@ -16,6 +16,10 @@ using std::string;
 using std::vector;
 
 uint16_t Config::mouse_sens   = 256;
+uint8_t  Config::mouse_invert = 1;
+uint8_t  Config::crt          = 0;
+uint8_t  Config::tv_ntsc      = 0;
+uint8_t  Config::crt_strength = 5;
 bool     Config::CursorAsJoy  = false;
 uint8_t  Config::joy_swap     = 0;
 uint8_t  Config::audio_out    = 0;
@@ -115,6 +119,16 @@ void Config::load() {
     if (!ok) return;
     loaded = true;
     nvs_get_u16("mouse_sens",    mouse_sens,   sts);
+    nvs_get_u8 ("mouse_invert",  mouse_invert, sts);
+    {
+        string t;
+        if (nvs_get_str("tv", t, sts)) tv_ntsc = t == "ntsc";
+    }
+    nvs_get_u8 ("crt",           crt,          sts);
+    if (crt > 2) crt = 0;
+    nvs_get_u8 ("crt_strength",  crt_strength, sts);
+    if (crt_strength > 10) crt_strength = 5;
+    if (mouse_invert > 1) mouse_invert = 1;
     {
         string j;
         if (nvs_get_str("joykeys", j, sts)) CursorAsJoy = j == "arrows";
@@ -228,6 +242,10 @@ bool Config::save() {
     nvs_set_str(buf, "audio",       audio_out == 1 ? "hdmi" : audio_out == 2 ? "analog" : "both");
     nvs_set_i(buf, "volume",        volume);
     nvs_set_i(buf, "mouse_sens",    mouse_sens);
+    nvs_set_i(buf, "mouse_invert",  mouse_invert);
+    nvs_set_str(buf, "tv",          tv_ntsc ? "ntsc" : "pal");
+    nvs_set_i(buf, "crt",           crt);
+    nvs_set_i(buf, "crt_strength",  crt_strength);
     nvs_set_str(buf, "joykeys",     CursorAsJoy ? "arrows" : "off");
     nvs_set_i(buf, "joy_swap",      joy_swap);
     nvs_set_i(buf, "hdmi_vmode",    hdmi_vmode);

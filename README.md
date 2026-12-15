@@ -22,10 +22,10 @@ The single-chip build is based on Drew's
 | Castlevania AGA (A1200, HDF) | Castlevania AGA, the intro | Sanity - Roots (AGA) |
 | ![Sanity - Roots](docs/screenshots/roots-2.png) | ![Spaceballs - State of the Art](docs/screenshots/state-of-the-art.png) | ![Turrican II](docs/screenshots/turrican2.png) |
 | Sanity - Roots | Spaceballs - State of the Art (A500) | Turrican II (IPF) |
-| ![Lemmings](docs/screenshots/lemmings.png) | | |
-| Lemmings (IPF) | | |
+| ![Lemmings](docs/screenshots/lemmings.png) | ![F11 file browser](docs/screenshots/files.png) | ![Workbench over composite](docs/screenshots/composite.png) |
+| Lemmings (IPF) | F11: the file browser | Workbench 1.3 over composite PAL |
 
-Screenshots are from a FRANK PGA (M2) through an HDMI capture card.
+Screenshots are from a FRANK PGA (M2) through a capture card.
 
 ## Two builds
 
@@ -35,7 +35,7 @@ Screenshots are from a FRANK PGA (M2) through an HDMI capture card.
 | Core | [pico-amiga](https://github.com/drewpo28/pico-amiga) by Drew: Musashi 68000 / 68EC020, chipset run in line slices | [Omega](https://github.com/h5n1xp/Omega) by Matt Parsons, via [rp2350-amiga](https://github.com/fboldog/rp2350-amiga) by fboldog: CPU and chipset on the slave, slot by slot; Denise on the master |
 | Machines | A500, A500+, A600, A1200, CD32 | A500, A1200 |
 | Disks | ADF, DMS, IPF, SCP, `.m3u` sets, HDF, WHDLoad `.lha` (A600 / A1200), CD32 `.iso` / `.cue` | ADF, IPF, SCP (with Copylock timing), HDF |
-| Video | HDMI (HSTX or PIO) with sound, DVI, VGA; 720x576@50 (default), 640x480@60, 720x480@60, 800x600@60 | HDMI 640x480@50/60 |
+| Video | HDMI (HSTX or PIO) with sound, DVI, VGA, composite PAL / NTSC (M2); 720x576@50 (default), 640x480@60, 720x480@60, 800x600@60; a CRT look (scanlines, aperture grille) on HSTX | HDMI 640x480@50/60 |
 | Status | runs on the FRANK PGA (M2); see [Status](#status) | ported to the FRANK Next, not yet run there (developed on the FRANK Core 2 Proto) |
 
 What the second chip buys is in [Why two chips](#why-two-chips-accuracy).
@@ -44,11 +44,13 @@ What the second chip buys is in [Why two chips](#why-two-chips-accuracy).
 
 Each release has, for every board, an HDMI image (HDMI with sound) and a DVI
 image (no HDMI data islands, for older DVI monitors; sound on the board's own
-audio output):
+audio output), and for the M2 a composite image (PAL or NTSC on its DAC
+ladder):
 
 ```
 frank-amiga_<board>_hdmi_504_<version>.uf2
 frank-amiga_<board>_dvi_504_<version>.uf2
+frank-amiga_m2_composite_504_<version>.uf2
 frank-amiga-next_<na|nb>_master_504_<version>.uf2    two chips: the master half
 frank-amiga-next_<sl|sb>_slave_504_<version>.uf2     two chips: the slave half
 ```
@@ -57,11 +59,11 @@ frank-amiga-next_<sl|sb>_slave_504_<version>.uf2     two chips: the slave half
 `fz`, `fn`, `ol`, `af`, `na`, `nb`). Hold BOOTSEL while plugging the board in
 and copy the UF2 onto the drive that appears (or `picotool load -x`). All
 images run at 504 MHz; the release images take USB keyboards, mice and pads on
-the board's USB host port.
+the board's USB host port (on the Z0, either of its two USB-C sockets).
 
 ## Getting started
 
-Put a FAT32 microSD card in the board:
+Put a FAT32 or exFAT microSD card in the board:
 
 ```
 /amiga/frank-amiga.ini     settings (F12 writes it): machine, kick, df0..., hdf, video, audio
@@ -74,20 +76,30 @@ Put a FAT32 microSD card in the board:
 /amiga/whdload/            WHDLoad files and the built volumes (one chip)
 ```
 
-Kickstart ROMs are not included. Use your own copies, or AROS, the free
-replacement ROM (`aros-rom.bin` + `aros-ext.bin`), which boots A500 and A1200
-software. Pick the Kickstart in F12 > Machine, a disk in F11, and the machine
-starts. The two builds share the folder and the ini's common keys (`machine`,
+Commodore's Kickstart ROMs are not included: use your own copies, under any
+name. With no ini the firmware picks one from `/amiga/kick/` by itself (1.3 for
+the A500, 3.x for the A1200). AROS, the free replacement ROM, is built into
+the one-chip images (`roms/aros/`, AROS Public License) and boots A500 and
+A1200 software: when there is no card, or no Kickstart on it, the firmware
+says so and offers to start AROS, and otherwise waits for a card or a ROM.
+Changing the model in F12 > Machine takes the card's Kickstart for it (1.3 for
+the A500, 2.0x for the A500+ and A600, 3.x for the A1200 and CD32) when the
+chosen one does not suit it. Pick a disk in F11 and the machine starts. The two builds share the folder and the ini's common keys (`machine`,
 `kick`, `df0`, `hdf`).
 
 ## Keys
 
 - **F12** settings: Machine (model, Kickstart, memory, chip bus, reset, cold
   start), Drives (DF0-DF3, drive count, hard disk, CD), Snapshots, Audio,
-  Input, Display (video mode, position, centring, frame skipping, drive icon,
-  performance meter), Save settings.
+  Input (arrow keys as joystick, pad ports, mouse speed, invert mouse Y),
+  Display (video mode or TV system, position, centring, frame skipping, drive
+  icon, performance meter, CRT effect and scanline strength), Save settings.
+  Enter or a pad's A opens and changes, Esc or B goes back, the arrows move.
 - **F11** file browser: a disk goes into a drive or boots; a Kickstart, hard
-  disk, WHDLoad archive, CD image or snapshot does what it is for; F3 finds.
+  disk, WHDLoad archive, CD image or snapshot does what it is for; a letter
+  jumps to the first name with it.
+- **DEL held at power-on**: plain DVI, the sound on the board's own output and
+  the default video mode, saved (for a display that shows nothing).
 - Insert = Help, Windows keys = Amiga keys, Menu = right Amiga.
 - Joystick (port 2): USB/XInput/NES pad 1 (port 1: pad 2), or the arrow keys
   with Right Ctrl as fire (Input > Arrow keys as joystick).
@@ -106,10 +118,10 @@ On a FRANK PGA (M2) at 504 MHz, one chip:
   frames a second drawn in stage 1. Sanity's Roots runs, most of its parts at
   50 (its heaviest at 24-44). Both were checked frame by frame against PUAE
   (the WinUAE core) as a reference.
-- Video: HDMI and DVI over HSTX and over the PIO scan-out, at 720x576@50 and
-  640x480@60. PIO HDMI has been checked on the PGA's pins (the boards whose
-  HDMI is not on the HSTX pins, M1 and Z0, use it) but not yet on an M1 or
-  Z0 itself.
+- Video: HDMI and DVI over HSTX and over the PIO scan-out, at 720x576@50,
+  640x480@60 and 720x480@60, VGA, and composite PAL / NTSC (M2). PIO HDMI runs
+  on the PGA's pins and on a Waveshare RP2350-PiZero (Z0), with a keyboard on
+  either of its USB sockets.
 - Known issues: Pinball Fantasies' IPF does not boot. Copylock-timed disk
   tracks play at a uniform bit rate (the two-chip build has their timing).
 - Two chips: ported to the FRANK Next on frank-sdk; it builds, but has not been
@@ -144,19 +156,32 @@ is frank-sdk's (above) instead of pico-amiga's `-DBOARD=` set. Everything runs
 at a fixed 504 MHz, where pico-amiga starts at 252 MHz and offers 378 / 504 /
 540 MHz in a menu.
 
-**Menus and look.** pico-amiga's menu (pico-speccy's) is replaced by a
-Workbench-style interface: F12 settings in a preferences editor, an F11 file
-browser in an ASL-style requester with Find, EasyRequest dialogs, a
-Topaz-like font, and a welcome screen with a Workbench 1.3 window and the
-Boing ball. The UI comes from frank-dino and is shared with the two-chip
-build. Settings live in `/amiga/frank-amiga.ini`.
+**Menus and look.** pico-amiga's menu (pico-speccy's) is replaced by
+frank-nes's menus (`src/fw/menu/`): 640x480 in 256 colours with the Inter
+fonts, in Workbench 1.3's blue and orange with a Topaz logo. The welcome
+screen drops the letters in and bounces the Boing ball; F12 settings, the F11
+file browser and the requesters (no Kickstart: start AROS) follow frank-nes.
+They need no memory of their own in SRAM: the screen is drawn in PSRAM and
+each line goes into the framebuffer's interlace rows, 16 colours a line, which
+every scan-out already shows at full resolution. The two-chip build keeps the
+Workbench-style menus of frank-dino (`src/ui/`). Settings live in
+`/amiga/frank-amiga.ini`.
 
 **Disks.** IPF and SCP flux images, with the two-chip build's decoders
 (`src/flux/`). The floppy DMA finds sync words at any bit position, which
 flux tracks need.
 
 **Video.**
-- A DVI build (no HDMI data islands).
+- A DVI build (no HDMI data islands), and plain DVI at run time on the HDMI
+  build: whenever the sound goes to the board's own output, and after DEL at
+  power-on.
+- Composite PAL / NTSC on the M2's DAC ladder (`-DAMIGA_COMPOSITE=ON`):
+  frank-sdk's tv-software encoder fed from the framebuffer's rows, hires
+  pixel pairs averaged, the menus in its 640x480 interlaced mode.
+- The CRT look (frank-nes's) on HSTX: scanlines and an aperture grille, done
+  on the expanded pixel words with shifts and masks.
+- HSTX: an interlaced row's two lines no longer share a line buffer (the
+  second overwrote the first while it was being sent).
 - The PIO scan-out's pixel characters are now the ones a TMDS encoder sends
   (`src/fw/tmds_pair.h`). With pico-speccy's balanced pairs, an MS2130 HDMI
   capture card showed no signal: some had 6-8 bit transitions, which a
@@ -241,13 +266,15 @@ git submodule update --init
 
 ./build.sh M2 hid -DAMIGA_OUTPUT=dvi        # DVI: no data islands, sound on the board's DAC
 ./build.sh M2 -DFRANK_HDMI_BACKEND=pio      # the PIO scan-out on an HSTX board
+./build.sh M2 hid -DAMIGA_COMPOSITE=ON      # composite PAL / NTSC
 ./build.sh C2                    # two chips, FRANK Next rev A: NA master + SL slave
 ./build.sh C2B                   # rev B: NB + SB
-./release.sh 1.00                # the release matrix: every board x {hdmi, dvi}, and the Next pairs
+./release.sh 2.00                # the release matrix: every board x {hdmi, dvi}, M2 composite, the Next pairs
 ```
 
-Everything runs at 504 MHz (the board files' tuned PSRAM and flash timing);
-cmake refuses another `FRANK_CPU_MHZ`. Images land in
+Everything runs at 504 MHz, the PSRAM at 126 MHz (504 / 4, within the
+APS6404L's rating; `-DAMIGA_PSRAM_MHZ=` for another limit) and the flash at
+the board file's speed; cmake refuses another `FRANK_CPU_MHZ`. Images land in
 `build/<board>[-hid][-options]/<board>_frank-amiga_<hdmi|dvi>[-pio].uf2` and
 `build/<board>-dual/<board>_frank-amiga-{master,slave}.uf2`; `release.sh`
 copies them to `release/`.
@@ -281,7 +308,11 @@ The two-chip build's bench tools (FRANK Core 2 Proto) are in `dual/tools/`.
 - **Karl Stenerud**: [Musashi](https://github.com/kstenerud/Musashi), the
   68000 / 68EC020 in both builds.
 - **pico-speccy** (Drew): the PIO TMDS pin format and the 50 Hz mode table.
-  **frank-dino**: the menu UI, after pico-speccy's.
+  **frank-dino**: the two-chip build's menu UI, after pico-speccy's.
+  **frank-nes**: the one-chip build's menus and its CRT look; the
+  [Inter](https://rsms.me/inter/) fonts (Rasmus Andersson, SIL Open Font
+  License 1.1).
+- frank-sdk's composite encoder: tv-software from murmnes, via frank-msx.
 - xDMS 1.3 (Andre Rodrigues de la Rocha, Heikki Orsila): the DMS unpacker.
   The LHA unpacker follows LHa (Haruyasu Yoshizaki) and ar002 (Haruhiko
   Okumura). Kickstart relocation tables: SKick 3.46 (Pavel Troller).
@@ -291,7 +322,10 @@ The two-chip build's bench tools (FRANK Core 2 Proto) are in `dual/tools/`.
   character pairs the PIO scan-out now uses.
 - References used for comparison, no code taken: WinUAE / PUAE (the
   libretro-uae core) and vAmiga.
-- [AROS](https://aros.sourceforge.io/): the free Kickstart replacement.
+- [AROS](https://aros.sourceforge.io/): the free Kickstart replacement, built
+  into the one-chip images (the AROS Development Team; the m68k ROMs as built
+  by [warpdesign](https://github.com/warpdesign/AROS), release
+  rom-a5f7f1739b).
 
 WHDLoad is copyright Bert Jahn and is not included; frank-amiga is
 non-commercial. Kickstart ROMs, WHDLoad and Amiga software are not part of
@@ -307,6 +341,8 @@ GPL-3.0-or-later (`LICENSE`). Parts keep their own terms:
 | `src/musashi/` | Musashi, Karl Stenerud | MIT-style |
 | `src/fw/dms.c` | xDMS 1.3 | public domain |
 | `src/ui/` | frank-dino (after pico-speccy's UI) | GPL-3.0 |
+| `src/fw/menu/` | frank-nes's menus; `fonts/`: Inter | GPL-3.0; the fonts SIL OFL 1.1 (`src/fw/menu/fonts/OFL.txt`) |
+| `roms/aros/` | AROS (the AROS Development Team) | AROS Public License 1.1 (`roms/aros/LICENSE`) |
 | `dual/omega/`, `dual/native/`, files marked MPL-2.0 | Omega by Matt Parsons, via fboldog/rp2350-amiga | MPL-2.0 |
 | `frank-sdk/` | frank-sdk | MIT (its third-party parts their own) |
 

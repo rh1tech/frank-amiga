@@ -8,9 +8,10 @@
 # older DVI monitors; the sound on the board's analog output). The scan-out
 # is the board's: HSTX on GPIO 12-19, PIO elsewhere (M1, Z0). Boards with a
 # VGA ladder (M1, M2, PC) find it at boot, in either image. And the two-chip
-# build for FRANK Next: rev A (NA master + SL slave), rev B (NB + SB).
+# build for FRANK Next: rev A (NA master + SL slave), rev B (NB + SB). And
+# composite (PAL or NTSC) on the M2's DAC ladder, an image of its own.
 #
-# Output: release/frank-amiga_<board>_<hdmi|dvi>_504_A_BB.uf2
+# Output: release/frank-amiga_<board>_<hdmi|dvi|composite>_504_A_BB.uf2
 #         release/frank-amiga-next_<board>_<master|slave>_504_A_BB.uf2
 #   A = major version, BB = minor version (zero-padded)
 #
@@ -60,6 +61,7 @@ mkdir -p "$RELEASE_DIR"
 CONFIGS=()
 for b in M1 M2 NA NB FZ FN Z0 PC AF OL; do CONFIGS+=("$b hdmi"); done
 for b in M1 M2 NA NB FZ FN Z0 PC AF OL; do CONFIGS+=("$b dvi"); done
+CONFIGS+=("M2 composite")                # composite PAL / NTSC on the M2's DAC ladder
 CONFIGS+=("NEXT A" "NEXT B")
 
 BUILD_COUNT=0
@@ -87,7 +89,8 @@ for config in "${CONFIGS[@]}"; do
         fi
         continue
     fi
-    if OUTPUT=$(./build.sh "$BOARD" hid -DAMIGA_OUTPUT="$OUT" 2>&1); then
+    if [[ "$OUT" == composite ]]; then OPTS=(-DAMIGA_COMPOSITE=ON); else OPTS=(-DAMIGA_OUTPUT="$OUT"); fi
+    if OUTPUT=$(./build.sh "$BOARD" hid "${OPTS[@]}" 2>&1); then
         UF2=$(printf '%s\n' "$OUTPUT" | sed -n 's/^\(build\/.*\.uf2\): text .*/\1/p' | tail -1)
         if [[ -z "$UF2" || ! -f "$UF2" ]]; then
             echo -e "  ${RED}✗ No UF2 found${NC}"; printf '%s\n' "$OUTPUT"; FAILED=$((FAILED + 1)); continue

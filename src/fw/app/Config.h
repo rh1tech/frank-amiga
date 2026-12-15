@@ -16,6 +16,10 @@ class Config {
 public:
     // Input
     static uint16_t mouse_sens;     // Q8 multiplier on HID counts (256 = 1:1)
+    static uint8_t  tv_ntsc;        // composite: NTSC instead of PAL (from the next start)
+    static uint8_t  crt;            // the CRT look (HSTX): 0 off, 1 scanlines, 2 scanlines + grille
+    static uint8_t  crt_strength;   // how dark the scanlines are, 0..10
+    static uint8_t  mouse_invert;   // 1: the mouse's Y the other way round (frank-sdk hands it up = +)
     static bool     CursorAsJoy;    // cursor keys + Right Ctrl/Alt drive the joystick in port 2
     static uint8_t  joy_swap;       // 1: the first pad is port 1's joystick, the second port 2's
     // Sound

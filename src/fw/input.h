@@ -17,6 +17,8 @@ bool input_keyboard_mounted(void);   // a key was seen (USB or PS/2)
 // key pressed (a HID usage, with *shift), or -1. Console-injected keys come
 // here too.
 int  input_ui_key(bool *shift);
+// A key (HID usage) held now, while a menu reads the keys (input_ui_key)
+bool input_ui_held(uint8_t hid);
 // Keys released after a menu: the Amiga sees every held key let go.
 void input_release_all(void);
 

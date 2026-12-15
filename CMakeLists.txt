@@ -35,9 +35,11 @@ endif()
 # (M1, M2, PC, NA, NB, TW, OL) it stays the keyboard/gamepad host: no console
 # on M1/M2/PC (their UART0 pins are the PS/2 mouse's), the UART on NA/NB/TW/OL.
 # A bench build takes -DFRANK_CONSOLE=usb (build.sh's default): the native
-# port is then the console, PS/2 and NES pads the input. Z0 too: PIO-USB's
-# SRAM (18 KB) does not fit beside the PIO scan-out's 34 KB entry window. FN,
-# FZ, AF keep the SDK's choice: the console on the native port, the host on PIO-USB.
+# port is then the console, PS/2 and NES pads the input. The Z0 hosts on both
+# its sockets, native and PIO-USB: PIO-USB's code in SRAM (~18 KB) fits beside
+# the PIO scan-out with the copper mirror at one 4 KB window (amiga_core
+# below). FN, FZ, AF keep the SDK's choice: the console on the native port,
+# the host on PIO-USB.
 if(NOT DEFINED FRANK_CONSOLE)
     if(FRANK_BOARD MATCHES "^(M1|M2|PC|Z0)$")
         set(FRANK_CONSOLE none CACHE STRING "Console: usb, uart or none")
@@ -48,6 +50,9 @@ endif()
 if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|PC|Z0|NA|NB|TW|OL)$")
     if(FRANK_CONSOLE STREQUAL "usb")
         set(FRANK_USB_HOST none CACHE STRING "USB host: native, pio or none")
+    elseif(FRANK_BOARD STREQUAL "Z0")
+        # both its USB-C sockets: the native one and the one marked PIO-USB
+        set(FRANK_USB_HOST both CACHE STRING "USB host: native, pio, both or none")
     else()
         set(FRANK_USB_HOST native CACHE STRING "USB host: native, pio or none")
     endif()
@@ -65,6 +70,11 @@ endif()
 if(DEFINED FRANK_CPU_MHZ AND NOT FRANK_CPU_MHZ EQUAL 504)
     message(FATAL_ERROR "frank-amiga: 504 MHz only (FRANK_CPU_MHZ=${FRANK_CPU_MHZ})")
 endif()
+# The PSRAM at 126 MHz (504 / 4) on every board: within the APS6404L's 133 MHz.
+# The M2's board file has 168 (504 / 3, frank-war2's), which not every chip
+# reads right; the flash stays at the board's own (126 on the M2 and Z0, 63
+# elsewhere).  -DAMIGA_PSRAM_MHZ=168 for the board's.
+set(AMIGA_PSRAM_MHZ 126 CACHE STRING "PSRAM clock limit, MHz (the divider from 504 rounds up)")
 # The output: hdmi (data islands: HDMI sound, InfoFrames) or dvi (control
 # periods only, for older DVI monitors; the sound on the board's analog
 # output). The scan-out: HSTX where the display is on GPIO 12-19, PIO
@@ -93,6 +103,8 @@ add_subdirectory(${FRANK_SDK} frank-sdk)
 
 # version.txt: "MAJOR MINOR" (release.sh writes it), shown as MAJOR.MM
 file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/version.txt _ver LIMIT_COUNT 1)
+# a build directory configured before a bump picks the new number up
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/version.txt)
 string(REGEX MATCHALL "[0-9]+" _ver "${_ver}")
 list(GET _ver 0 _maj)
 list(LENGTH _ver _n)
@@ -117,6 +129,11 @@ add_library(amiga_core STATIC
     src/musashi/m68kcpu.c src/musashi/gen/m68kops.c src/musashi/gen/m68kops_020.c
     src/musashi/softfloat/softfloat.c
 )
+# PIO HDMI and PIO-USB together (the Z0) leave no room for the copper list
+# mirror's two 12 KB windows in SRAM: one of 4 KB (amiga_int.h)
+if(AMIGA_VIDEO_PIO AND FRANK_USB_HOST MATCHES "^(pio|both)$")
+    target_compile_definitions(amiga_core PUBLIC COP_MIR_N=1 COP_MIR_SIZE=4096)
+endif()
 target_include_directories(amiga_core PUBLIC src/amiga src/musashi src/musashi/gen)
 set_source_files_properties(
     src/musashi/m68kcpu.c src/musashi/gen/m68kops.c src/musashi/gen/m68kops_020.c
@@ -154,14 +171,18 @@ add_executable(frank-amiga
     src/fw/roms.c
     src/fw/perf_log.c
     src/fw/flux.c src/flux/ipf.c src/flux/scp.c
-    # the menus: the Workbench-style UI shared with the two-chip build (src/ui),
-    # this build's session, surface and settings tree (src/fw/ui)
-    src/ui/ui_browser.c src/ui/ui_dialog.c src/ui/ui_font.c src/ui/ui_gfx.c
-    src/ui/ui_nav.c src/ui/ui_render.c
-    src/fw/ui/menu.c src/fw/ui/vga.c src/fw/ui/ui_tree.cpp src/fw/ui/host.cpp
-    src/fw/ui/welcome.c src/fw/ui/stats.c
+    # the menus: frank-nes's (src/fw/menu: 640x480 in 256 colours, Inter, shown
+    # through the framebuffer's rows), over this build's settings tree and file
+    # actions (src/fw/ui); Topaz (src/ui/ui_font.c) for the logo and the meter.
+    # The two-chip build keeps the Workbench-style menus of src/ui.
+    src/fw/menu/gfx.c src/fw/menu/fonts.c src/fw/menu/palette.c src/fw/menu/pixfont.c
+    src/fw/menu/theme.c src/fw/menu/ui_core.c src/fw/menu/ui_hal_amiga.c
+    src/fw/menu/page.c src/fw/menu/dialog.c src/fw/menu/settings.c src/fw/menu/browser.c
+    src/fw/menu/welcome.c src/fw/menu/menu.c
+    src/ui/ui_font.c
+    src/fw/ui/ui_tree.cpp src/fw/ui/host.cpp src/fw/ui/stats.c
 )
-target_include_directories(frank-amiga PRIVATE src/fw src/fw/ui src/ui src/flux)
+target_include_directories(frank-amiga PRIVATE src/fw src/fw/ui src/fw/menu src/ui src/flux)
 string(TOLOWER "${FRANK_BOARD}" AMIGA_BOARD_TAG)
 target_compile_definitions(frank-amiga PRIVATE
     FW_NAME="frank-amiga" FW_VERSION="${AMIGA_VERSION}" PORT_VERSION="${AMIGA_VERSION}"
@@ -185,15 +206,35 @@ endif()
 if(AMIGA_OUTPUT STREQUAL "dvi")
     target_compile_definitions(frank-amiga PRIVATE AMIGA_DVI=1)
 endif()
+# Composite PAL (an experiment, the M2's DAC ladder): frank-sdk's tv-software
+# encoder in place of the HDMI scan-out (video_composite.c); no HDMI sound, no
+# VGA probe (the ladder is on the same pins)
+option(AMIGA_COMPOSITE "Composite PAL instead of HDMI (M2)" OFF)
+if(AMIGA_COMPOSITE)
+    get_target_property(_src frank-amiga SOURCES)
+    list(FILTER _src EXCLUDE REGEX "video_(hstx|pio)\\.c$")
+    set_target_properties(frank-amiga PROPERTIES SOURCES "${_src}")
+    target_sources(frank-amiga PRIVATE src/fw/video_composite.c
+        ${FRANK_SDK}/drivers/video/composite/tv-software.c)
+    target_include_directories(frank-amiga PRIVATE ${FRANK_SDK}/drivers/video/composite)
+    set_source_files_properties(${FRANK_SDK}/drivers/video/composite/tv-software.c PROPERTIES
+        COMPILE_OPTIONS "-Wno-incompatible-pointer-types;-Wno-unused-variable;-Wno-unused-function")
+    target_compile_definitions(frank-amiga PRIVATE AMIGA_COMPOSITE=1 AMIGA_DVI=1 TV_BASE_PIN=${FRANK_BOARD_VGA_BASE})
+    set(AMIGA_IMAGE frank-amiga_composite)
+endif()
 # The video mode a card without settings starts in (video_modes.h VM_*):
 # 3 = 720x576 at 50 Hz, 0 = 640x480 at 60 Hz.
 set(AMIGA_DEFAULT_VMODE 3 CACHE STRING "Video mode without settings: 3 720x576@50, 0 640x480@60")
 target_compile_definitions(frank-amiga PRIVATE AMIGA_DEFAULT_VMODE=${AMIGA_DEFAULT_VMODE})
+# frank-sdk's PSRAM set-up (platform/psram.c, compiled in this target): the
+# limit, and the read delay its rule gives at 504 / 4 (the board's tuned one is
+# for its own clock)
+target_compile_definitions(frank-amiga PRIVATE FRANK_PSRAM_MHZ=${AMIGA_PSRAM_MHZ} FRANK_PSRAM_RXDELAY=5)
 if(DEFINED AMIGA_VIDEO_PIO_INDEX)
     target_compile_definitions(frank-amiga PRIVATE AMIGA_VIDEO_PIO_INDEX=${AMIGA_VIDEO_PIO_INDEX})
 endif()
 option(AMIGA_VGA "Detect a VGA ladder on the display pins at boot (boards that have one)" ON)
-if(AMIGA_VGA AND NOT FRANK_BOARD_VGA_BASE STREQUAL "")
+if(AMIGA_VGA AND NOT AMIGA_COMPOSITE AND NOT FRANK_BOARD_VGA_BASE STREQUAL "")
     target_sources(frank-amiga PRIVATE src/fw/video_vga.c)
     target_compile_definitions(frank-amiga PRIVATE AMIGA_HAVE_VGA=1)
 endif()

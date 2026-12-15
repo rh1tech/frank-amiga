@@ -73,6 +73,7 @@ static bool menu_open;                 // keys go to input_ui_key
 static uint16_t uiq[UIQ];
 static unsigned uiq_head, uiq_tail;
 static bool shift_l, shift_r;
+static uint8_t ui_held[256 / 8];       // HID usages down while a menu is open
 
 void input_init(void) {
     table_init();
@@ -113,6 +114,8 @@ static void key_event(uint8_t hid, bool down) {
     if (hid == 0xE1) shift_l = down;
     if (hid == 0xE5) shift_r = down;
     if (menu_open) {
+        if (down) ui_held[hid >> 3] |= (uint8_t)(1u << (hid & 7));
+        else      ui_held[hid >> 3] &= (uint8_t)~(1u << (hid & 7));
         if (down) {
             const unsigned next = (uiq_head + 1) % UIQ;
             if (next != uiq_tail) { uiq[uiq_head] = (uint16_t)(hid | ((shift_l || shift_r) ? 0x100 : 0)); uiq_head = next; }
@@ -155,7 +158,10 @@ int input_ui_key(bool *shift) {
     return k & 0xFF;
 }
 
+bool input_ui_held(uint8_t hid) { return ui_held[hid >> 3] & (1u << (hid & 7)); }
+
 void input_release_all(void) {
+    memset(ui_held, 0, sizeof ui_held);
     for (int h = 0; h < 256; h++)
         if (held[h >> 3] & (1u << (h & 7))) amiga_hid((uint8_t)h, false);
     key_joy = 0;
@@ -185,7 +191,9 @@ void input_frame(void) {
     uint8_t btn = 0;
     if (frank_input_mouse(&dx, &dy, &wheel, &btn)) {
         mouse_dx += dx * Config::mouse_sens / 256;
-        mouse_dy += dy * Config::mouse_sens / 256;
+        // frank-sdk's Y is up = + (its first user's, Duke3D); the Amiga counts
+        // down = +: inverted (the default) the pointer follows the mouse
+        mouse_dy += (Config::mouse_invert ? -dy : dy) * Config::mouse_sens / 256;
         mouse_btn = btn;
     }
     // The Amiga's counters are 8 bits: at most 127 counts a frame.

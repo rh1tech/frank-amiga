@@ -4,6 +4,13 @@
 #include "amiga.h"
 #include "video_modes.h"
 
+#ifndef AMIGA_DVI
+#define AMIGA_DVI 0
+#endif
+#ifndef AMIGA_COMPOSITE
+#define AMIGA_COMPOSITE 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,9 +24,25 @@ extern "C" {
 // Call once at boot, before video_start(); takes ~130 ms.
 void video_select(void);
 bool video_is_vga(void);
-// "VGA", "HDMI" or "DVI" (the DVI build), with "PIO" when the PIO back-end runs it.
+// "VGA", "HDMI" or "DVI" (the DVI build, or plain DVI now), with "PIO" when the
+// PIO back-end runs it.
 const char *video_out_name(void);
 int  video_out(void);               // VIDEO_OUT_* of this board and display
+
+// Plain DVI on the HDMI output: no data islands, preambles or guard bands, so
+// no HDMI sound - what every monitor shows. As frank-sdk's: HDMI only while the
+// sound goes to HDMI (settings_apply_sound), and DVI for the rest of the boot
+// once frank_video_force_dvi() is called (DEL held at power-on, frank_input).
+// The DVI build is DVI whatever is asked.  Read by the scan-out at every line.
+extern volatile bool video_plain_dvi;
+// The CRT look (frank-nes's), on the HSTX output: mode 0 off, 1 scanlines (a
+// row's second output line darker, by strength 0..10), 2 scanlines and an
+// aperture grille. The PIO and VGA outputs ignore it.
+void video_set_crt(int mode, int strength);
+void video_set_dvi(bool dvi);
+void frank_video_force_dvi(void);
+bool frank_video_dvi_forced(void);
+bool video_del_at_power_on(void);   // frank_video_force_dvi() was called (the DVI build too)
 
 // The mode to start in (after video_select()): `vm` if this scanout runs it at
 // clk_sys `mhz`, else 720x576.  Returns the mode taken.
@@ -63,6 +86,9 @@ uint32_t hdmi_stalled_lines(void);
 void hdmi_core1_cycles(uint32_t *irq, uint32_t *enc);
 // PIO HDMI only: `size` bytes of its memory for VGA, which runs instead of it (or NULL).
 void *hdmi_spare(uint32_t size);
+void video_composite_window(void);   // the composite build's 320x240 window
+void video_composite_hires(bool on); // its 640x480 interlaced, for the menus
+void video_composite_ntsc(bool on);  // NTSC instead of PAL: before video_start
 void vga_start(const amiga_row_t *framebuffer);
 uint32_t vga_frames(void);
 uint32_t vga_lines(void);
