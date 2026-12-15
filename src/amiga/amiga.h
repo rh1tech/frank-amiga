@@ -162,13 +162,16 @@ typedef struct {
     void *ctx;
 } amiga_config_t;
 
+// A byte position or size on a disk: 64 bits, a hard disk passes 4 GB.
+typedef uint64_t amiga_off_t;
+
 // Floppy image: 880 KB ADF, accessed through callbacks so the platform can
 // stream tracks from SD instead of holding the image in RAM.
 typedef struct {
-    int  (*read)(void *ctx, uint32_t offset, void *dst, uint32_t len);       // 0 = ok
-    int  (*write)(void *ctx, uint32_t offset, const void *src, uint32_t len); // NULL = write-protected
+    int  (*read)(void *ctx, amiga_off_t offset, void *dst, uint32_t len);       // 0 = ok
+    int  (*write)(void *ctx, amiga_off_t offset, const void *src, uint32_t len); // NULL = write-protected
     void *ctx;
-    uint32_t size;           // bytes (901120 for a DD ADF)
+    amiga_off_t size;        // bytes (901120 for a DD ADF)
     // frank-amiga: a flux or bit-cell image (IPF, SCP) instead of sectors: track
     // `track` (cylinder * 2 + side) as MFM words from the index on, at most
     // `max` (AMIGA_TRACK_MAX_WORDS); returns how many, 0 for an unformatted

@@ -156,7 +156,7 @@ bool machine_set_hdf(int unit, const char *path);
 const char *machine_hdf(int unit);      // the HDF's path, or "SD part 3"; "" = none
 // A hard disk as a window of the SD card's own sectors (pico-speccy's raw IDE
 // slot): the Amiga's block 0 is card sector `lba`, `len` sectors long (0 = to
-// the end; at most 4 GB: amiga_disk_t's byte offsets), no FAT, no file.  A
+// the end; at most 128 GB: LBA28), no FAT, no file.  A
 // partition holding a whole Amiga drive (an HDF written onto it) or one bare
 // Amiga partition, as an HDF.  Writable only on request, and never over the FAT
 // volume the firmware itself mounted or the other drive's window (forced
