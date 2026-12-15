@@ -100,6 +100,8 @@ static void drop_lost_dms(void);
 static void hd_ahead_drop(void);
 static bool s_hd_ahead;                  // the area has it (machine_select_rom)
 static uint8_t *nvram_get(bool cd32);
+// A hard disk's largest: what the IDE port's LBA28 addresses (128 GB).
+#define HDF_MAX_SECTORS 0x0FFFFFFFu
 
 static const char *const kModelName[MACHINE_COUNT] = { "A500", "A500+", "A600", "A1200", "CD32" };
 static const char *const kModelDesc[MACHINE_COUNT] = {
@@ -543,8 +545,8 @@ static uint8_t *hd_ahead_buf(void) {
     return s_hd_ahead ? s_dms_area + s_dms_size : NULL;
 }
 // rd: the drive's reader, blocks: its size.  Only whole single blocks go through the buffer.
-static int hd_read(int (*rd)(void *, uint32_t, void *, uint32_t), void *ctx, uint32_t blocks,
-                   uint32_t off, void *dst, uint32_t len) {
+static int hd_read(int (*rd)(void *, amiga_off_t, void *, uint32_t), void *ctx, uint32_t blocks,
+                   amiga_off_t off, void *dst, uint32_t len) {
     uint8_t *buf = hd_ahead_buf();
     const uint32_t blk = off / 512;
     if (!buf || len != 512 || (off & 511) || blk >= blocks) return rd(ctx, off, dst, len);
@@ -564,16 +566,16 @@ static int hd_read(int (*rd)(void *, uint32_t, void *, uint32_t), void *ctx, uin
     return 0;
 }
 
-static int raw_read_(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int raw_read_(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     const RawWin *w = (const RawWin *)ctx;
     const uint32_t s = off / 512, n = len / 512;
     if ((off | len) & 511 || s + n > w->count) return -1;
     return disk_read(0, (BYTE *)dst, (LBA_t)(w->start + s), n) == RES_OK ? 0 : -1;
 }
-static int raw_read(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int raw_read(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     return hd_read(raw_read_, ctx, ((const RawWin *)ctx)->count, off, dst, len);
 }
-static int raw_write(void *ctx, uint32_t off, const void *src, uint32_t len) {
+static int raw_write(void *ctx, amiga_off_t off, const void *src, uint32_t len) {
     const RawWin *w = (const RawWin *)ctx;
     const uint32_t s = off / 512, n = len / 512;
     if ((off | len) & 511 || s + n > w->count) return -1;
@@ -585,15 +587,15 @@ static int raw_write(void *ctx, uint32_t off, const void *src, uint32_t len) {
     return 0;
 }
 
-static int hdf_read_(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int hdf_read_(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     FIL *f = (FIL *)ctx; UINT n;
     if (f_lseek(f, off) != FR_OK || f_read(f, dst, len, &n) != FR_OK || n != len) return -1;
     return 0;
 }
-static int hdf_read(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int hdf_read(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     return hd_read(hdf_read_, ctx, (uint32_t)(f_size((FIL *)ctx) / 512), off, dst, len);
 }
-static int hdf_write(void *ctx, uint32_t off, const void *src, uint32_t len) {
+static int hdf_write(void *ctx, amiga_off_t off, const void *src, uint32_t len) {
     FIL *f = (FIL *)ctx; UINT n;
     hd_ahead_drop();
     frank_watchdog_feed();           // frank-amiga: the WHDLoad image is built for seconds
@@ -608,7 +610,7 @@ static int hdf_write(void *ctx, uint32_t off, const void *src, uint32_t len) {
 // front), or nothing it can mount - a FAT volume, an empty or unknown one: the
 // drive is there, but Workbench shows no icon until it is partitioned (HDToolBox)
 // or an HDF is written onto it.
-static const char *disk_kind(int (*rd)(void *, uint32_t, void *, uint32_t), void *ctx, uint32_t blocks) {
+static const char *disk_kind(int (*rd)(void *, amiga_off_t, void *, uint32_t), void *ctx, uint32_t blocks) {
     uint8_t *b = (uint8_t *)malloc(512);
     if (!b) return "?";
     const char *k = "empty";
@@ -632,7 +634,7 @@ static const char *disk_kind(int (*rd)(void *, uint32_t, void *, uint32_t), void
 // past the image (HDToolBox partitions to the drive's last cylinder: a drive
 // that once reported more than it holds left a partition hanging off the end).
 static uint32_t be32p(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-static void hdf_log_parts(int (*rd)(void *, uint32_t, void *, uint32_t), void *ctx, uint32_t blocks) {
+static void hdf_log_parts(int (*rd)(void *, amiga_off_t, void *, uint32_t), void *ctx, uint32_t blocks) {
     uint8_t *b = (uint8_t *)malloc(512);
     if (!b) return;
     uint32_t part = 0xFFFFFFFF;
@@ -644,7 +646,7 @@ static void hdf_log_parts(int (*rd)(void *, uint32_t, void *, uint32_t), void *c
             break;
         }
     for (int i = 0; i < 16 && part < blocks; i++) {
-        if (rd(ctx, part * 512u, b, 512) != 0 || memcmp(b, "PART", 4)) break;
+        if (rd(ctx, (amiga_off_t)part * 512u, b, 512) != 0 || memcmp(b, "PART", 4)) break;
         const uint8_t *e = b + 128;
         const uint32_t per = be32p(e + 12) * be32p(e + 20), lo = be32p(e + 36), hi = be32p(e + 40);
         const uint32_t end = (hi + 1) * per;            // first block after it
@@ -670,9 +672,9 @@ static void hdf_attach(int u) {
         return;
     }
     const amiga_disk_t d = h.raw
-        ? amiga_disk_t{ raw_read, h.ro ? NULL : raw_write, &h.win, h.win.count * 512u }
-        : amiga_disk_t{ hdf_read, h.ro ? NULL : hdf_write, &h.file->f, (uint32_t)f_size(&h.file->f) };
-    h.kind = disk_kind(d.read, d.ctx, d.size / 512);
+        ? amiga_disk_t{ raw_read, h.ro ? NULL : raw_write, &h.win, (amiga_off_t)h.win.count * 512u }
+        : amiga_disk_t{ hdf_read, h.ro ? NULL : hdf_write, &h.file->f, (amiga_off_t)f_size(&h.file->f) };
+    h.kind = disk_kind(d.read, d.ctx, (uint32_t)(d.size / 512));
     printf("hard disk %d: %s, %u MB%s, %s", u, h.path.c_str(), (unsigned)(d.size >> 20),
            h.ro ? ", read-only" : "", h.kind);
     if (h.raw) printf(" (card sectors %u+%u)", (unsigned)h.win.start, (unsigned)h.win.count);
@@ -682,7 +684,7 @@ static void hdf_attach(int u) {
     amiga_hdf_geometry(u, &c, &hh, &sp);
     printf("hard disk: IDENTIFY %u x %u x %u = %u of %u blocks\n", c, hh, sp,
            (unsigned)((uint32_t)c * hh * sp), (unsigned)(d.size / 512));
-    hdf_log_parts(d.read, d.ctx, d.size / 512);
+    hdf_log_parts(d.read, d.ctx, (uint32_t)(d.size / 512));
 }
 const char *machine_hdf_kind(int u) { return s_hd[u & 1].kind; }
 
@@ -709,7 +711,7 @@ bool machine_set_hdf(int u, const char *path) {
         FIL *f = &h.file->f;
         FRESULT r = f_open(f, path, FA_READ | FA_WRITE);
         if (r == FR_DENIED || r == FR_WRITE_PROTECTED) { h.ro = true; r = f_open(f, path, FA_READ); }
-        ok = r == FR_OK && f_size(f) >= 1024 && f_size(f) <= 0xFFFFFE00u;
+        ok = r == FR_OK && f_size(f) >= 1024 && f_size(f) <= HDF_MAX_SECTORS * 512ull;
         if (r == FR_OK && !ok) f_close(f);
         if (ok) {
             h.open = true;
@@ -783,7 +785,7 @@ bool machine_set_hdf_raw(int u, int part, uint32_t lba, uint32_t len, bool writa
     if (ok) {
         const uint32_t avail = (uint32_t)(card - lba);
         if (!len || len > avail) len = avail;
-        if (len > 0xFFFFFE00u / 512) len = 0xFFFFFE00u / 512;    // amiga_disk_t: byte offsets
+        if (len > HDF_MAX_SECTORS) len = HDF_MAX_SECTORS;
         ok = len >= 2;
     }
     if (ok) {
@@ -847,19 +849,19 @@ struct Drive {
 };
 static Drive s_drv[4];
 
-static int adf_read(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int adf_read(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     FIL *f = (FIL *)ctx; UINT n;
     if (f_lseek(f, off) != FR_OK || f_read(f, dst, len, &n) != FR_OK || n != len) return -1;
     return 0;
 }
-static int adf_write(void *ctx, uint32_t off, const void *src, uint32_t len) {
+static int adf_write(void *ctx, amiga_off_t off, const void *src, uint32_t len) {
     FIL *f = (FIL *)ctx; UINT n;
     if (f_lseek(f, off) != FR_OK || f_write(f, src, len, &n) != FR_OK || n != len) return -1;
     f_sync(f);
     return 0;
 }
 
-static int img_read(void *ctx, uint32_t off, void *dst, uint32_t len) {
+static int img_read(void *ctx, amiga_off_t off, void *dst, uint32_t len) {
     if (off + len > DMS_ADF_SIZE) return -1;
     memcpy(dst, (const uint8_t *)ctx + off, len);
     return 0;

@@ -36,6 +36,8 @@
 #define ER_IDNF 0x10
 
 #define VRDB_BLOCKS 32u            // the virtual RDB's cylinder (1 surface x 32 blocks)
+#define LBA28_MAX   0x0FFFFFFFu    // the most sectors LBA28 addresses (128 GB)
+#define CHS_MAX     (65535u * 16u * 63u)   // the most IDENTIFY's geometry holds (31.5 GB)
 
 typedef struct {
     amiga_disk_t disk;             // size 0: no drive
@@ -77,6 +79,13 @@ static inline drive_t *sel(void) { return &drv[(r_select >> 4) & 1]; }      // t
 static inline bool present(void) { return sel()->disk.size != 0; }
 static inline bool any(void) { return drv[0].disk.size || drv[1].disk.size; }
 static uint32_t total_blocks(const drive_t *d) { return (uint32_t)d->cyls_def * d->heads_def * d->spt_def; }
+// The sectors the drive answers for: its geometry's, or, on an image past what
+// CHS can express, the whole image by LBA.
+static uint32_t lba_blocks(const drive_t *d) {
+    const uint32_t all = d->img_blocks + d->voff;
+    if (all <= CHS_MAX) return total_blocks(d);
+    return all < LBA28_MAX ? all : LBA28_MAX;
+}
 
 // ---- the virtual RDB --------------------------------------------------------------
 static void rdb_sum(uint8_t *b) {               // longs 0..63 add up to 0
@@ -150,7 +159,7 @@ static bool read_block(uint32_t lba, uint8_t *b) {
     if (lba < d->voff) { vrdb_block(d, lba, b); return true; }
     lba -= d->voff;
     if (lba >= d->img_blocks) { memset(b, 0, 512); return true; }
-    return d->disk.read(d->disk.ctx, lba * 512u, b, 512) == 0;
+    return d->disk.read(d->disk.ctx, (amiga_off_t)lba * 512u, b, 512) == 0;
 }
 
 static bool write_block(uint32_t lba, const uint8_t *b) {
@@ -159,7 +168,7 @@ static bool write_block(uint32_t lba, const uint8_t *b) {
     if (lba < d->voff) return true;
     lba -= d->voff;
     if (lba >= d->img_blocks) return false;
-    return d->disk.write && d->disk.write(d->disk.ctx, lba * 512u, b, 512) == 0;
+    return d->disk.write && d->disk.write(d->disk.ctx, (amiga_off_t)lba * 512u, b, 512) == 0;
 }
 
 // ---- insert --------------------------------------------------------------------------
@@ -183,7 +192,7 @@ void ide_insert(int unit, const amiga_disk_t *d) {
     act_frame = act_lba = act_rd = act_wr = 0; act_op = 0;
     if (!d || d->size < 512 * 2) return;
     v->disk = *d;
-    v->img_blocks = d->size / 512;
+    v->img_blocks = d->size / 512 < LBA28_MAX ? (uint32_t)(d->size / 512) : LBA28_MAX;
     uint8_t *b = buf;
     bool rdb = false;
     for (uint32_t n = 0; n < 16 && n < v->img_blocks && !rdb; n++) {
@@ -253,7 +262,7 @@ static bool get_lba(uint32_t *lba) {
         if (!r_sec || r_sec > d->spt || h >= d->heads) return false;
         *lba = (c * d->heads + h) * d->spt + r_sec - 1u;
     }
-    return *lba < total_blocks(d);
+    return *lba < lba_blocks(d);
 }
 
 // The task file after a sector: the address of the next one (the last one's
@@ -288,7 +297,7 @@ static void rw(bool write) {
     uint32_t lba;
     if (!get_lba(&lba)) { fail(ER_IDNF); return; }
     uint32_t n = r_nsec ? r_nsec : 256;
-    if (n > total_blocks(sel()) - lba) n = total_blocks(sel()) - lba;
+    if (n > lba_blocks(sel()) - lba) n = lba_blocks(sel()) - lba;
     dir = write;
     lba_next = lba;
     left = (uint16_t)(n - 1);
@@ -316,7 +325,8 @@ static void identify(void) {
     put16(buf, 54, d->cyls_def); put16(buf, 55, d->heads); put16(buf, 56, d->spt);
     const uint32_t t = total_blocks(d);
     put16(buf, 57, (uint16_t)t); put16(buf, 58, (uint16_t)(t >> 16));
-    put16(buf, 60, (uint16_t)t); put16(buf, 61, (uint16_t)(t >> 16));
+    const uint32_t l = lba_blocks(d);
+    put16(buf, 60, (uint16_t)l); put16(buf, 61, (uint16_t)(l >> 16));
     dir = 0; left = 0;
     data_pos = 0; data_len = 512;
     intdrq = true;
