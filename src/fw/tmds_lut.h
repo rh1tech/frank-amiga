@@ -219,8 +219,14 @@ static inline void tl_doubled(const uint32_t (*tab_r)[4], const uint32_t (*tab_g
 
 // `dim` (VIDEO_SCAN_*): the line's colours darker, a scanline (video.h's
 // video_dim) - applied where an entry is encoded, so a run costs what it did.
-static inline void tl_active(tl_t *t, uint16_t *it, int page, int *n,
-                             const amiga_row_t *row, int sub, int dim) {
+// Inlined at each call, into the line builder in SRAM: left out of line by the
+// compiler (two calls since 2.02's scanlines) it went to flash, and with the
+// XIP cache shared with the PSRAM the lines took ~18% longer; a busy picture
+// came late (150-290 lines a second begun before they were built) and the
+// sink lost the link for a second on each screen change (Z0).
+static inline __attribute__((always_inline))
+void tl_active(tl_t *t, uint16_t *it, int page, int *n,
+               const amiga_row_t *row, int sub, int dim) {
     if (++t->gen == 128) {                   // tags wrapped: forget every entry
         for (int i = 0; i < 4096; i++) t->map[i] = 0;
         t->gen = 1;

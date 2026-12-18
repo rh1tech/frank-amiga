@@ -130,9 +130,12 @@ add_library(amiga_core STATIC
     src/musashi/softfloat/softfloat.c
 )
 # PIO HDMI and PIO-USB together (the Z0) leave no room for the copper list
-# mirror's two 12 KB windows in SRAM: one of 4 KB (amiga_int.h)
+# mirror's two 12 KB windows in SRAM: one of 4 KB (amiga_int.h). PIO HDMI
+# alone (M1): two of 8 KB, the line builder's encoder being in SRAM since 2.03.
 if(AMIGA_VIDEO_PIO AND FRANK_USB_HOST MATCHES "^(pio|both)$")
     target_compile_definitions(amiga_core PUBLIC COP_MIR_N=1 COP_MIR_SIZE=4096)
+elseif(AMIGA_VIDEO_PIO)
+    target_compile_definitions(amiga_core PUBLIC COP_MIR_SIZE=8192)
 endif()
 target_include_directories(amiga_core PUBLIC src/amiga src/musashi src/musashi/gen)
 set_source_files_properties(
