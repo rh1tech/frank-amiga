@@ -166,12 +166,28 @@ int main(void) {
     uint32_t fps_frames = 0, fps_t0 = time_us_32();
     for (uint32_t frame = 0;; frame++) {
         frank_crumb(CR_WAIT, frame);
-        while ((int32_t)(video_lines() - next) < 0) fw_service();
+        // Warp (Win+F2, or Drives > Warp while loading with a disk loading;
+        // pico-amiga's): no wait for the grid, the sound silent (the ring fills
+        // faster than it plays), a picture drawn only when the scan-out has
+        // begun a new one. Back from it, the grid starts over where a frame would.
+        static bool warping;
+        static uint32_t warp_vf;
+        const bool warp = settings_warp();
+        if (warp != warping) {
+            warping = warp;
+            amiga_set_audio_mute(warp);
+            if (!warp) {
+                next = video_lines();
+                next += total * 7 / 10 + total - next % total;
+            }
+        }
+        if (!warp)
+            while ((int32_t)(video_lines() - next) < 0) fw_service();
         fw_service();
         // A slow frame simply runs late (the next starts at once, back on the
         // grid); more than a frame late, the grid moves on.
-        const uint32_t late = video_lines() - next;
-        next += total + late / total * total;
+        const uint32_t late = warp ? 0 : video_lines() - next;
+        if (!warp) next += total + late / total * total;
         // The menus: the Amiga stands still while one is open.
         const int m = input_menu_request();
         if (m) menu_request(m == INPUT_MENU_SETTINGS ? MENU_SETTINGS : MENU_FILES);
@@ -206,6 +222,10 @@ int main(void) {
             if (skip && !one_field) { one_field = true; fits = 0; }
             if (one_field && lace == 1) skip = true;
         }
+        if (warp) {
+            skip = video_frames() == warp_vf;
+            if (!skip) warp_vf = video_frames();
+        }
         amiga_set_render_skip(skip);
         skipped = skip ? skipped + 1 : 0;
         // Code in fast RAM slows down when the emulation itself runs late
@@ -230,6 +250,7 @@ int main(void) {
             if (emu_us >= 18000) fits = 0;
             else if (++fits >= 50) one_field = false;
         }
+        video_follow_picture();
         stats_frame(emu_us, skip);
         machine_frame();
         perf_log_frame(emu_us, skip);

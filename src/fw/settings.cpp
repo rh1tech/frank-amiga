@@ -30,6 +30,10 @@ int  settings_video_mode(void) { return video_is_vga() ? Config::vga_vmode : Con
 
 void settings_apply_video(void) {
     video_set_crt(Config::crt, Config::crt_strength);
+    video_scanlines = Config::scanlines;   // PIO HDMI and VGA (HSTX: the CRT look)
+#ifdef AMIGA_HAVE_VGA
+    vga_set_colour(Config::vga_colour);
+#endif
     video_set_hpos(Config::hpos);
     amiga_set_fb_x0(Config::hpos ? AMIGA_FB_X0_WIDE : AMIGA_FB_X0_CENTRE);
     amiga_set_vcentre(Config::vcentre);
@@ -74,6 +78,24 @@ void settings_apply_sound(void) {
     hdmi_audio_set_enabled(Config::audio_out != 2);
 #endif
     video_set_dvi(Config::audio_out == 2);   // the board's output only: plain DVI
+    // The output stage (Audio > Filter, Stereo separation, Drive sound) and the
+    // floppy's speed (Drives): the core's, kept across its resets.
+    amiga_set_audio_filter(Config::audio_filter);
+    amiga_set_stereo_sep(Config::stereo_sep);
+    amiga_set_drive_sound(Config::drive_sound);
+    amiga_set_floppy_speed(Config::floppy_speed);
 }
+
+// Warp (main.c, every frame): Win+F2, or Drives > Warp while loading with a disk
+// transfer in the last half second of Amiga time.  Not the motor alone: games
+// leave it on after loading (pico-amiga: IK+ played its demo in warp).
+bool settings_warp(void) {
+    if (Config::warp) return true;
+    if (!Config::warp_load) return false;
+    amiga_floppy_t st;
+    amiga_floppy_status(&st);
+    return st.drive >= 0 && st.motor && (st.dma || st.idle < 25);
+}
+void settings_toggle_warp(void) { Config::warp = !Config::warp; }
 
 }  // extern "C"

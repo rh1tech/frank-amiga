@@ -95,7 +95,7 @@ static const char *base(const char *path) {
 /* ── shadows of the settings that are not a byte ─────────────────────── */
 
 static uint8_t sh_model, sh_bool[8], sh_mouse;
-enum { B_CURSOR, B_VCENTRE, B_SKIP, B_LED, B_METER, B_SWAP };
+enum { B_CURSOR, B_VCENTRE, B_SKIP, B_LED, B_METER, B_SWAP, B_KEYMOUSE, B_WARPLOAD };
 
 static void sync_shadows(void) {
     sh_model = Config::machine;
@@ -105,6 +105,8 @@ static void sync_shadows(void) {
     sh_bool[B_LED] = Config::disk_led;
     sh_bool[B_METER] = Config::meter;
     sh_bool[B_SWAP] = Config::joy_swap;
+    sh_bool[B_KEYMOUSE] = Config::KeyAsMouse;
+    sh_bool[B_WARPLOAD] = Config::warp_load;
     sh_mouse = (uint8_t)((Config::mouse_sens + 32) / 64);
     if (sh_mouse < 1) sh_mouse = 1;
     if (sh_mouse > 10) sh_mouse = 10;
@@ -212,6 +214,164 @@ static std::string pick_path(const char *dir, int32_t tag) {
     return std::string(dir) + "/" + pick_names[tag];
 }
 
+/* The drive, hard disk and CD pickers browse the card: the folders (and ".."
+ * up) above the images of the kind, starting in the folder of the one in use.
+ * A folder's row opens it in place (ui_dyn_reopen); the list is built again.
+ * A big folder (a collection of hundreds of disks) comes a page at a time:
+ * a page is gathered by one pass over the folder, the BROWSE_PAGE entries
+ * that sort after the previous page's last (folders first, then by name),
+ * so no more than a page of names is ever held. */
+enum { TAG_UP = -2, TAG_PREV = -3, TAG_NEXT = -4, TAG_DIR = 10000 };
+#define BROWSE_PAGE (PICK_MAX - 4)     /* (eject), "..", previous, next */
+static char browse_dir[256];
+static bool pick_isdir[PICK_MAX];       /* pick_names[i] is a folder */
+static int browse_n;                    /* entries on this page */
+static int browse_page;                 /* the page shown */
+static bool browse_more;                /* a page after it */
+static bool browse_into;                /* the next build is a folder or page opened, not the row entered */
+static char browse_from[PICK_NAME];     /* the folder ".." left: the cursor goes back to it */
+
+/* Entry order: folders first, then by name, ignoring case. */
+static int entry_cmp(bool da, const char *a, bool db, const char *b) {
+    if (da != db) return da ? -1 : 1;
+    return strcasecmp(a, b);
+}
+
+/* The page that follows the entry (after_dir, after) - none: the first: its
+ * entries into pick_names, sorted; true if there are more after it. */
+static bool gather(int kind, bool have_after, bool after_dir, const char *after) {
+    browse_n = 0;
+    bool more = false;
+    FFDIR dd;
+    FILINFO fi;
+    if (f_opendir(&dd, browse_dir) != FR_OK) return false;
+    while (f_readdir(&dd, &fi) == FR_OK && fi.fname[0]) {
+        if (fi.fattrib & AM_HID || fi.fname[0] == '.') continue;
+        const bool dir = (fi.fattrib & AM_DIR) != 0;
+        if (!dir && ui_host_kind(fi.fname, (uint32_t)fi.fsize) != kind) continue;
+        if (have_after && entry_cmp(dir, fi.fname, after_dir, after) <= 0) continue;
+        /* insert in order, keeping the BROWSE_PAGE smallest */
+        int at = browse_n;
+        while (at > 0 && entry_cmp(dir, fi.fname, pick_isdir[at - 1], pick_names[at - 1]) < 0) at--;
+        if (at >= BROWSE_PAGE) { more = true; continue; }
+        if (browse_n == BROWSE_PAGE) more = true; else browse_n++;
+        for (int i = browse_n - 1; i > at; i--) {
+            memcpy(pick_names[i], pick_names[i - 1], PICK_NAME);
+            pick_isdir[i] = pick_isdir[i - 1];
+        }
+        snprintf(pick_names[at], PICK_NAME, "%s", fi.fname);
+        pick_isdir[at] = dir;
+    }
+    f_closedir(&dd);
+    return more;
+}
+
+/* Page p: the pages before it gathered in turn (each starts after the last). */
+static void gather_page(int kind, int p) {
+    char last[PICK_NAME] = "";
+    bool last_dir = false, have = false;
+    for (int i = 0;; i++) {
+        browse_more = gather(kind, have, last_dir, last);
+        if (i == p || !browse_more || !browse_n) { browse_page = i; return; }
+        snprintf(last, sizeof last, "%s", pick_names[browse_n - 1]);
+        last_dir = pick_isdir[browse_n - 1];
+        have = true;
+    }
+}
+
+/* The page that holds `name` (a file of this folder): how many sort before it. */
+static int page_of(int kind, const char *name) {
+    FFDIR dd;
+    FILINFO fi;
+    int before = 0;
+    if (f_opendir(&dd, browse_dir) != FR_OK) return 0;
+    while (f_readdir(&dd, &fi) == FR_OK && fi.fname[0]) {
+        if (fi.fattrib & AM_HID || fi.fname[0] == '.') continue;
+        const bool dir = (fi.fattrib & AM_DIR) != 0;
+        if (!dir && ui_host_kind(fi.fname, (uint32_t)fi.fsize) != kind) continue;
+        if (entry_cmp(dir, fi.fname, false, name) < 0) before++;
+    }
+    f_closedir(&dd);
+    return before / BROWSE_PAGE;
+}
+
+static void browse_start(const char *current, const char *home, int kind) {
+    if (browse_into) { browse_into = false; return; }
+    browse_page = 0;
+    const char *slash = strrchr(current, '/');
+    FILINFO fi;
+    if (current[0] && slash && slash > current) {
+        snprintf(browse_dir, sizeof browse_dir, "%.*s", (int)(slash - current), current);
+        if (ui_host_mount() && f_stat(browse_dir, &fi) == FR_OK && (fi.fattrib & AM_DIR)) {
+            browse_page = page_of(kind, slash + 1);
+            return;
+        }
+    }
+    snprintf(browse_dir, sizeof browse_dir, "%s", home);
+    if (f_stat(browse_dir, &fi) != FR_OK) snprintf(browse_dir, sizeof browse_dir, "%s", AMIGA_HOME);
+}
+
+static void browse_build(ui_dynrows_t *d, const char *none, const char *current, int kind) {
+    ui_dyn_clear(d);
+    if (none) ui_dyn_add(d, none, current[0] ? "" : "now", -1, false);
+    if (!current[0]) ui_dyn_focus_tag(d, -1);
+    if (!ui_host_mount()) return;
+    if (strcmp(browse_dir, "/") && browse_dir[0]) ui_dyn_add(d, "../", "up", TAG_UP, false);
+    gather_page(kind, browse_page);
+    char lbl[UI_DYN_LABEL_LEN];
+    if (browse_page > 0) {
+        snprintf(lbl, sizeof lbl, "< previous page (%d)", browse_page);
+        ui_dyn_add(d, lbl, "", TAG_PREV, false);
+    }
+    const char *cur = current[0] ? base(current) : "";
+    const size_t dl = strlen(browse_dir);
+    const bool here = current[0] && !strncasecmp(current, browse_dir, dl) && current[dl] == '/' &&
+                      !strchr(current + dl + 1, '/');
+    for (int i = 0; i < browse_n; i++) {
+        if (pick_isdir[i]) {
+            snprintf(lbl, sizeof lbl, "%s/", pick_names[i]);
+            ui_dyn_add(d, lbl, "", TAG_DIR + i, false);
+            if (browse_from[0] && !strcasecmp(browse_from, pick_names[i])) ui_dyn_focus_tag(d, TAG_DIR + i);
+        } else {
+            const bool now = here && !strcasecmp(cur, pick_names[i]);
+            ui_dyn_add(d, pick_names[i], now ? "now" : "", i, false);
+            if (now) ui_dyn_focus_tag(d, i);
+        }
+    }
+    browse_from[0] = 0;
+    if (browse_more) {
+        snprintf(lbl, sizeof lbl, "next page (%d) >", browse_page + 2);
+        ui_dyn_add(d, lbl, "", TAG_NEXT, false);
+    }
+}
+
+/* A row of a browsing picker: true when it moved the list (a folder, "..", a page). */
+static bool browse_key(int32_t tag) {
+    if (tag == TAG_UP) {
+        char *s = strrchr(browse_dir, '/');
+        snprintf(browse_from, sizeof browse_from, "%s", s ? s + 1 : "");
+        if (s && s > browse_dir) *s = 0; else snprintf(browse_dir, sizeof browse_dir, "/");
+        browse_page = 0;
+    } else if (tag == TAG_PREV) {
+        if (browse_page > 0) browse_page--;
+    } else if (tag == TAG_NEXT) {
+        browse_page++;
+    } else if (tag >= TAG_DIR && tag - TAG_DIR < browse_n && pick_isdir[tag - TAG_DIR]) {
+        const size_t l = strlen(browse_dir);
+        snprintf(browse_dir + l, sizeof browse_dir - l, "%s%s", l > 1 ? "/" : "", pick_names[tag - TAG_DIR]);
+        browse_page = 0;
+    } else {
+        return false;
+    }
+    browse_into = true;
+    ui_dyn_reopen();
+    return true;
+}
+static std::string browse_path(int32_t tag) {
+    const size_t l = strlen(browse_dir);
+    return std::string(browse_dir) + (l > 1 ? "/" : "") + pick_names[tag];
+}
+
 /* The Kickstarts: the built-in ones (tags 1000+), then the card's. */
 static void kick_build(ui_dynrows_t *d) {
     pick_builtin = 0;
@@ -248,21 +408,24 @@ static void kick_key(int32_t tag, uint8_t key) {
 static const char *kick_label(void) { return machine_rom_name(); }
 
 static void drive_key(int drive, int32_t tag, uint8_t key) {
-    if (key) return;
+    if (key || browse_key(tag)) return;
     if (tag < 0) {
         machine_eject(drive);
         if (drive == 0) Config::df0.clear();
         say("DF%d: ejected", drive);
         return;
     }
-    const std::string p = pick_path(AMIGA_HOME "/adf", tag);
+    const std::string p = browse_path(tag);
     say("DF%d: inserting...", drive);
     ui_flush_dirty();
     const bool ok = machine_insert(drive, p.c_str(), false);
     if (ok && drive == 0) Config::df0 = p;
     say(ok ? "DF%d: inserted" : "DF%d: FAILED", drive);
 }
-static void df_build(ui_dynrows_t *d, int drive) { pick_build(d, AMIGA_HOME "/adf", "(eject)", machine_disk(drive)); }
+static void df_build(ui_dynrows_t *d, int drive) {
+    browse_start(machine_disk(drive), AMIGA_HOME "/adf", FILE_DISK);
+    browse_build(d, "(eject)", machine_disk(drive), FILE_DISK);
+}
 static void df0_build(ui_dynrows_t *d) { df_build(d, 0); }
 static void df1_build(ui_dynrows_t *d) { df_build(d, 1); }
 static void df2_build(ui_dynrows_t *d) { df_build(d, 2); }
@@ -285,10 +448,19 @@ static void drives_changed(void) {
     if (machine_apply_drives()) restart("Drives");
 }
 
-static void hdf_build(ui_dynrows_t *d) { pick_build(d, AMIGA_HOME "/hdf", "(none)", machine_hdf(0)); }
+static const ui_option_t opt_fspeed[] = {
+    { "1x (a real drive)", 1, "1x" }, { "2x", 2, NULL }, { "4x", 4, NULL }, { "8x", 8, NULL },
+};
+static void fspeed_changed(void) { settings_apply_sound(); }
+static void warpload_changed(void) { Config::warp_load = sh_bool[B_WARPLOAD]; }
+
+static void hdf_build(ui_dynrows_t *d) {
+    browse_start(machine_hdf(0), AMIGA_HOME "/hdf", FILE_HDF);
+    browse_build(d, "(none)", machine_hdf(0), FILE_HDF);
+}
 static void hdf_key(int32_t tag, uint8_t key) {
-    if (key) return;
-    const std::string p = tag < 0 ? std::string() : pick_path(AMIGA_HOME "/hdf", tag);
+    if (key || browse_key(tag)) return;
+    const std::string p = tag < 0 ? std::string() : browse_path(tag);
     if (!is_gayle() && tag >= 0) Config::machine = MACHINE_A1200;
     const bool ok = machine_set_hdf(0, p.c_str());
     if (ok) { Config::hdf = p; Config::hdf_raw.clear(); }
@@ -297,10 +469,13 @@ static void hdf_key(int32_t tag, uint8_t key) {
 static const char *hdf_label(void) { return machine_hdf(0)[0] ? base(machine_hdf(0)) : "none"; }
 
 static bool is_cd32(void) { return Config::machine == MACHINE_CD32; }
-static void cd_build(ui_dynrows_t *d) { pick_build(d, AMIGA_HOME "/cd", "(empty)", machine_cd()); }
+static void cd_build(ui_dynrows_t *d) {
+    browse_start(machine_cd(), AMIGA_HOME "/cd", FILE_CD);
+    browse_build(d, "(empty)", machine_cd(), FILE_CD);
+}
 static void cd_key(int32_t tag, uint8_t key) {
-    if (key) return;
-    const std::string p = tag < 0 ? std::string() : pick_path(AMIGA_HOME "/cd", tag);
+    if (key || browse_key(tag)) return;
+    const std::string p = tag < 0 ? std::string() : browse_path(tag);
     const bool ok = machine_set_cd(p.c_str());
     if (ok) Config::cd = p;
     say(ok ? "CD: %s" : "CD: FAILED %s", p.empty() ? "out" : base(p.c_str()));
@@ -341,7 +516,22 @@ static void audio_changed(void) { settings_apply_sound(); }
 static const ui_option_t *const unused_opt_audio __attribute__((unused)) = opt_audio;
 #endif
 
+static const ui_option_t opt_afilter[] = {
+    { "Auto (by the machine)", 0, "Auto" },
+    { "A500 (RC + LED filter)", 1, "A500" },
+    { "A1200 (LED filter)",    2, "A1200" },
+    { "Off",                   3, NULL },
+};
+static const ui_option_t opt_stereo[] = {
+    { "100% (the Amiga's)", 100, "100%" }, { "75%", 75, NULL }, { "50%", 50, NULL },
+    { "25%", 25, NULL }, { "Mono", 0, NULL },
+};
+static const ui_option_t opt_dsound[] = {
+    { "Off", 0, NULL }, { "Quiet", 1, NULL }, { "Normal", 2, NULL }, { "Loud", 3, NULL },
+};
+
 static void cursor_changed(void) { Config::CursorAsJoy = sh_bool[B_CURSOR]; }
+static void keymouse_changed(void) { Config::KeyAsMouse = sh_bool[B_KEYMOUSE]; }
 static void swap_changed(void) { Config::joy_swap = sh_bool[B_SWAP]; }
 /* Mouse speed 1..10: a quarter of the mouse's counts a step (4: 1:1) */
 static void mouse_changed(void) { Config::mouse_sens = (uint16_t)(sh_mouse * 64); }
@@ -399,6 +589,8 @@ static const ui_node_t drive_kids[] = {
     UI_DYN  ("DF2",       df2_build, df2_key, df2_label),
     UI_DYN  ("DF3",       df3_build, df3_key, df3_label),
     UI_RADIO("Drives",    &Config::drives, opt_drives, drives_changed),
+    UI_RADIO("Floppy speed", &Config::floppy_speed, opt_fspeed, fspeed_changed),
+    UI_BOOL ("Warp while loading", &sh_bool[B_WARPLOAD], warpload_changed),
     UI_DYN  ("Hard disk", hdf_build, hdf_key, hdf_label),
     { "CD", K_DYNAMIC, 0, NULL, NULL, NULL, is_cd32, NULL, cd_build, cd_key, 0, 0, 0, cd_label, NULL, NULL },
 };
@@ -414,10 +606,14 @@ static const ui_node_t audio_kids[] = {
 #if !AMIGA_DVI                       /* the DVI build has the board's output only */
     UI_RADIO("Output", &Config::audio_out, opt_audio, audio_changed),
 #endif
+    UI_RADIO("Filter",            &Config::audio_filter, opt_afilter, audio_changed),
+    UI_RADIO("Stereo separation", &Config::stereo_sep,   opt_stereo,  audio_changed),
+    UI_RADIO("Drive sound",       &Config::drive_sound,  opt_dsound,  audio_changed),
 };
 
 static const ui_node_t input_kids[] = {
     UI_BOOL("Arrow keys as joystick", &sh_bool[B_CURSOR], cursor_changed),
+    UI_BOOL("Keypad as mouse",        &sh_bool[B_KEYMOUSE], keymouse_changed),
     UI_BOOL("Swap the pads' ports",   &sh_bool[B_SWAP], swap_changed),
     UI_INT ("Mouse speed",            &sh_mouse, 1, 10, 1, mouse_changed),
     UI_BOOL("Invert mouse Y",         &Config::mouse_invert, NULL),
@@ -435,6 +631,16 @@ static bool has_crt(void) {
 #endif
 }
 static bool crt_on(void) { return Config::crt != 0; }
+/* scanlines on the other outputs (pico-amiga's): PIO HDMI and VGA */
+static bool has_scan(void) { return !AMIGA_COMPOSITE && !has_crt(); }
+static const ui_option_t opt_scan[] = {
+    { "Off", 0, NULL }, { "Light", 1, NULL }, { "Dark", 2, NULL },
+};
+static bool is_vga(void) { return video_is_vga(); }
+static const ui_option_t opt_vgacol[] = {
+    { "Dither 2x2",   0, NULL }, { "Dither 4x4", 3, NULL },
+    { "Checkerboard", 1, NULL }, { "Solid",      2, NULL },
+};
 
 static const ui_option_t opt_tv[] = { { "PAL (50 Hz)", 0, "PAL" }, { "NTSC (60 Hz)", 1, "NTSC" } };
 static bool is_composite(void) { return AMIGA_COMPOSITE; }
@@ -461,6 +667,10 @@ static const ui_node_t display_kids[] = {
       NULL, NULL, NULL, 0, 0, 0, NULL, NULL, settings_apply_video },
     { "Scanlines", K_INT, 0, &Config::crt_strength, NULL, NULL, has_crt,
       NULL, NULL, NULL, 0, 10, 1, NULL, crt_on, settings_apply_video },
+    { "Scanlines", K_RADIO, UI_COUNT(opt_scan), &Config::scanlines, opt_scan, NULL, has_scan,
+      NULL, NULL, NULL, 0, 0, 0, NULL, NULL, settings_apply_video },
+    { "VGA colours", K_RADIO, UI_COUNT(opt_vgacol), &Config::vga_colour, opt_vgacol, NULL, is_vga,
+      NULL, NULL, NULL, 0, 0, 0, NULL, NULL, settings_apply_video },
 };
 
 static const ui_node_t root[] = {

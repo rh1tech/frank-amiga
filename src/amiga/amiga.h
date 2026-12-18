@@ -68,6 +68,9 @@ void amiga_set_fb_x0(int x0);
 // half a second, so screens that flash or open their window line by line do
 // not make the picture jump.
 void amiga_set_vcentre(bool on);
+// The framebuffer rows the last frame showed bitplanes on, first and last;
+// false when it showed none (a border-only frame).
+bool amiga_display_rows(int *first, int *last);
 // Frame skipping: on, the next frame (from its start) is emulated but not
 // drawn - no bitplane reads, no fetch or output work, the framebuffer keeps the
 // last picture; the display registers, sprites and copper are run as ever.
@@ -93,6 +96,23 @@ bool amiga_render_pump(void);
 // Paula is sampled twice per line: 313 * 2 * 50 = 31300 Hz, interleaved stereo
 // int16 (L = channels 0+3, R = 1+2), written into a ring the platform drains.
 #define AMIGA_AUDIO_RATE 31300
+
+// The output stage (paula.c), all of it at once and kept across resets:
+// the filters (AUTO: the A500's on OCS / ECS machines, the A1200's on AGA),
+// the stereo separation in percent (100: the Amiga's hard left / right, 0: mono),
+// and silence in the ring (a warp: the ring is filled faster than it plays).
+enum { AMIGA_FILTER_AUTO = 0, AMIGA_FILTER_A500 = 1, AMIGA_FILTER_A1200 = 2, AMIGA_FILTER_OFF = 3 };
+void amiga_set_audio_filter(int type);
+void amiga_set_stereo_sep(int percent);
+void amiga_set_audio_mute(bool on);
+// The floppy drive's noise (floppy.c), mixed in after the filters: a click per
+// head step (Kickstart's probing of an empty drive included), the motor's hum.
+// 0 off, 1 quiet, 2 normal, 3 loud.
+void amiga_set_drive_sound(int level);
+// The floppy's transfer speed (floppy.c): 1 = a real drive's 32 us a word, 2, 4
+// (the default) or 8 times that; the index pulses keep pace during a transfer,
+// so a read still spans as many revolutions.  Takes effect from the next transfer.
+void amiga_set_floppy_speed(int mult);
 
 // ---- Timing (PAL) ----------------------------------------------------------
 #define AMIGA_CC_PER_LINE    227        // colour clocks per line
@@ -177,6 +197,11 @@ typedef struct {
     // `max` (AMIGA_TRACK_MAX_WORDS); returns how many, 0 for an unformatted
     // track. NULL: an ADF, read() gives its sectors.
     uint32_t (*mfm)(void *ctx, int track, uint16_t *dst, uint32_t max);
+    // frank-amiga: the bit cells of the track mfm() gave last, when they vary
+    // along it (Rob Northen's Copylock: a sector written at another rate, which
+    // it then times): ns per 256-bit block from the index, *n of them; NULL
+    // (or *n 0) for a uniform track.  NULL: none ever (an ADF).
+    const uint16_t *(*cells)(void *ctx, int *n);
 } amiga_disk_t;
 
 void amiga_init(const amiga_config_t *cfg);

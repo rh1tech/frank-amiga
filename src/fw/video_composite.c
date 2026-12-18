@@ -6,7 +6,8 @@
 // it (core 1, next to Denise) and takes its rows from a callback: 320 pixels
 // of a 256-colour palette, 240 rows a field. The palette here is RGB 3-3-2
 // and a row is the framebuffer's, its 0x0RGB colours through a table: the
-// lowres pixel, a hires pair's average, an interlaced row's first line. The window is 240 of the Amiga's 256-line screen, its top.
+// lowres pixel, a hires pair's average, an interlaced row's first line. The window is 240 of the Amiga's 256-line screen,
+// following the picture (video_follow_picture: a full screen from its top).
 //
 // While a menu is open the encoder runs its 640x480 interlaced (the menus'
 // rows, both lines); the Amiga's picture is 320 across, a hires pair

@@ -5,11 +5,14 @@
 #include "board.h"
 
 #include "board_pins.h"
+#include "hardware/gpio.h"
+#include "pico/time.h"
 
 static bool vga;
 static int  vmode = VM_640x480_60, vhpos;
 video_timing_t video_cur_timing;
 video_window_t video_cur_window;
+volatile uint8_t video_scanlines;
 
 void video_select(void) {
 #ifndef AMIGA_HAVE_VGA
@@ -28,7 +31,28 @@ bool video_is_vga(void) { return vga; }
 
 volatile bool video_plain_dvi = AMIGA_DVI;
 static bool dvi_forced;
-void video_set_dvi(bool dvi) { video_plain_dvi = dvi || dvi_forced || AMIGA_DVI; }
+
+// DVI to HDMI while the output runs: the link drops for a quarter of a second,
+// so that the sink takes it anew.  A sink that locked on the DVI picture (it
+// never lost the clock) stayed in DVI and played no sound until its cable was
+// put in again (frank-sdk 654d07c, hdmi_pio: a Xiaomi TV on Z0).  The HDMI
+// pins' output enables are off, from before the first HDMI frame.
+#define VIDEO_RELOCK_MS 250
+static void hdmi_link_pins(bool on) {
+    for (uint i = 0; i < 8; i++)
+        gpio_set_oeover(HDMI_BASE_PIN + i, on ? GPIO_OVERRIDE_NORMAL : GPIO_OVERRIDE_LOW);
+}
+
+void video_set_dvi(bool dvi) {
+    const bool now = dvi || dvi_forced || AMIGA_DVI;
+    const bool relock = !vga && !AMIGA_COMPOSITE && video_plain_dvi && !now;
+    if (relock) hdmi_link_pins(false);
+    video_plain_dvi = now;
+    if (relock) {
+        busy_wait_ms(VIDEO_RELOCK_MS);   // more than a frame: HDMI lines by then
+        hdmi_link_pins(true);
+    }
+}
 void frank_video_force_dvi(void) { dvi_forced = true; video_plain_dvi = true; }
 bool frank_video_dvi_forced(void) { return dvi_forced || AMIGA_DVI; }
 bool video_del_at_power_on(void) { return dvi_forced; }
@@ -67,6 +91,28 @@ int video_set_mode(int vm, int mhz) {
 }
 
 int video_mode(void) { return vmode; }
+
+// A mode shorter than the framebuffer (480 lines, or composite's field: 240 of
+// its 288 rows) follows
+// the picture: one of 240 rows or fewer is centred and shown whole, a taller
+// one (a full PAL screen is 256) from its top - Workbench's title bar and the
+// menus stay, the bottom rows go.  Centred on the standard window instead,
+// 8 rows went at each end, the title bar with them.  A new place is taken once
+// it held 25 frames (no jumping with a picture that flickers between sizes).
+void video_follow_picture(void) {
+    video_window_t *w = &video_cur_window;   // composite's 240 rows too (video_composite_window)
+    if (w->rows >= AMIGA_FB_H) return;
+    int first, last;
+    if (!amiga_display_rows(&first, &last)) return;   // nothing shown: stay
+    const int h = last - first + 1;
+    int want = h <= w->rows ? first - (w->rows - h) / 2 : first;
+    if (want < 0) want = 0;
+    if (want > AMIGA_FB_H - w->rows) want = AMIGA_FB_H - w->rows;
+    static int pending = -1, held;
+    if (want == w->row) { pending = -1; return; }
+    if (want != pending) { pending = want; held = 0; return; }
+    if (++held >= 25) { w->row = want; pending = -1; }
+}
 
 void video_set_hpos(int hpos) {
     vhpos = hpos;

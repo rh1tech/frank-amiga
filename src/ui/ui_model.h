@@ -63,7 +63,9 @@ typedef struct {
  * COPIED, so a builder can format into a scratch buffer without leaving
  * a dangling pointer behind.
  */
+#ifndef UI_DYN_MAX_ROWS                 /* a build may want more (the one-chip build's folders) */
 #define UI_DYN_MAX_ROWS   64
+#endif
 #define UI_DYN_LABEL_LEN  96
 #define UI_DYN_VALUE_LEN  22
 
@@ -80,6 +82,8 @@ typedef struct {
 void ui_dyn_clear(ui_dynrows_t *d);
 void ui_dyn_add(ui_dynrows_t *d, const char *lbl, const char *val, int32_t tag, bool dimmed);
 void ui_dyn_focus_tag(ui_dynrows_t *d, int32_t tag);
+/* From a rowkey(): build the list again and stay in it (a folder was opened). */
+void ui_dyn_reopen(void);
 
 typedef struct ui_node {
     const char        *label;

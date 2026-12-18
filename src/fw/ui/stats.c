@@ -12,7 +12,9 @@
  *     corner of the picture the video mode shows, the frame time the
  *     emulation took, red when it ran over 20 ms;
  *   the drive icon: a floppy in the top right corner while a disk DMA
- *     runs (and a second after), a hard disk's while the IDE port works.
+ *     runs (and a second after), a hard disk's while the IDE port works;
+ *   a notice (stats_notice): what a hotkey did - Win+F2, Win+J, Win+M - in a
+ *     line at the top centre for 1.5 s, over the running Amiga (pico-amiga's).
  */
 #include "stats.h"
 
@@ -31,9 +33,14 @@ static char text[24];
 static volatile bool meter_on, icon_fd, icon_hd;
 static uint16_t meter_col;
 static int top_row, left_col, right_col;
+static char note[32];
+static volatile bool note_on;
+static uint32_t note_until;          /* time_us_32() it goes at (time: a warp runs frames fast) */
+static int note_col;
 
 #define METER_H UI_FONT_H
 #define ICON_H 8
+#define NOTE_US 1500000u
 
 static const char *const kFloppy[ICON_H] = {
     "BBBBBBB.", "BB...BBB", "BB...BBB", "BBBBBBBB",
@@ -45,6 +52,15 @@ static const char *const kHdd[ICON_H] = {
 };
 
 void stats_buffer(void *psram16k) { line = (uint16_t *)psram16k; }
+
+void stats_notice(const char *msg) {
+    snprintf(note, sizeof note, "%s", msg);
+    const video_window_t *w = video_window();
+    note_col = w->col + (w->cols - 6 * (int)strlen(note)) / 2;
+    if (note_col < 0) note_col = 0;
+    note_until = time_us_32() + NOTE_US;
+    note_on = true;
+}
 bool stats_active(void) { return meter_on; }
 
 static uint16_t *to_direct(amiga_row_t *r) {
@@ -62,9 +78,18 @@ void stats_row(void *ctx, int row, amiga_row_t *r) {
     const bool m = meter_on && y >= 0 && y < METER_H;
     const bool fd = icon_fd && y >= 1 && y < 1 + ICON_H;
     const bool hd = icon_hd && y >= 1 && y < 1 + ICON_H;
-    if (!m && !fd && !hd) return;
+    const bool nt = note_on && y >= 0 && y < METER_H;
+    if (!m && !fd && !hd && !nt) return;
     uint16_t *d = to_direct(r);
     if (!d) return;
+    if (nt) {
+        int x = note_col;
+        for (const char *s = note; *s && x + 6 < AMIGA_FB_W; s++, x += 6) {
+            const uint8_t bits = ui_glyph(*s)[y];
+            for (int i = 0; i < 6; i++)
+                d[x + i] = bits & (0x20 >> i) ? 0xFFF : (uint16_t)((d[x + i] >> 2) & 0x333);
+        }
+    }
     if (m) {
         int x = left_col;
         for (const char *s = text; *s && x + 6 < AMIGA_FB_W; s++, x += 6) {
@@ -96,6 +121,7 @@ void stats_frame(uint32_t emu_us, bool skipped) {
     top_row = w->row + 2;
     left_col = w->col + 2;
     right_col = w->col + w->cols - 2;
+    if (note_on && (int32_t)(time_us_32() - note_until) >= 0) note_on = false;
     meter_on = settings_meter();
     if (meter_on) {
         static uint32_t acc, n, drawn;
@@ -118,5 +144,6 @@ void stats_frame(uint32_t emu_us, bool skipped) {
     icon_fd = settings_disk_led() && fl.drive >= 0 && (fl.dma || fl.idle < 50);
     icon_hd = settings_disk_led() && ide.present && (ide.busy || ide.idle < 25);
     const int y0 = top_row, y1 = top_row + METER_H;
-    amiga_set_overlay_rows(0, meter_on || icon_fd || icon_hd ? y0 : 0, meter_on || icon_fd || icon_hd ? y1 : 0);
+    const bool any = meter_on || icon_fd || icon_hd || note_on;
+    amiga_set_overlay_rows(0, any ? y0 : 0, any ? y1 : 0);
 }

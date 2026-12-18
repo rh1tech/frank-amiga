@@ -5,13 +5,19 @@
 #include "m68k.h"
 
 static uint16_t clxcon;
+// The last word written to a register: what a read of a write-only one finds on
+// the bus.  Dr Mario (CD32) picks its first pills with an index it keeps at
+// $FA(A0) while A0 is still $DFF000: read back as a constant 0, the pick never
+// moved on and, with the wrong VHPOSR as its seed, never ended (a black screen).
+static uint16_t bus_last;
 
 AMIGA_HOT static bool display_reg(uint32_t reg) {
     return (reg >= R_DIWSTRT && reg <= R_DDFSTOP) ||
            (reg >= R_BPL1PTH && reg < R_BPL1PTH + (A.aga ? 32 : 24)) ||
            (reg >= R_BPLCON0 && reg <= R_BPL2MOD) ||
            (reg >= R_SPR0PTH && reg < R_COLOR00 + 64) ||
-           (reg == R_DIWHIGH && A.ecs) || ((reg == R_BPLCON4 || reg == R_FMODE) && A.aga);
+           (reg == R_DIWHIGH && A.ecs) || ((reg == R_BPLCON4 || reg == R_FMODE) && A.aga) ||
+           ((reg == R_BPL1DAT + 8 || reg == R_BPL1DAT + 10) && !A.aga);   // HAM7's planes 5, 6 (denise.c)
 }
 
 AMIGA_HOT uint16_t custom_read(uint32_t reg) {
@@ -34,6 +40,7 @@ AMIGA_HOT uint16_t custom_read(uint32_t reg) {
     case R_CLXDAT:  return 0x8000;
     case R_ADKCONR: return A.adkcon;
     case R_POT0DAT: case R_POT1DAT: return 0;
+    case R_BLTDDAT: case R_DSKDATR: return 0;            // readable, nothing behind them here
     case R_POTGOR:
         // Pot pins read high unless driven; the right mouse button pulls DATLY low.
         if (A.cfg.akiko) {
@@ -59,7 +66,7 @@ AMIGA_HOT uint16_t custom_read(uint32_t reg) {
     // A read strobes too: Zynaps starts its copper list with move.w $dff088,d0,
     // and the OS list's last MOVE (BPLCON0 = 0 planes) must not run after it.
     case R_COPJMP1: case R_COPJMP2: copper_write(reg, 0); return 0;
-    default:        return 0;
+    default:        return bus_last;
     }
 }
 
@@ -70,6 +77,7 @@ void (*amiga_trace_reg)(uint32_t reg, uint16_t v, int hpos, uint32_t x);
 AMIGA_HOT void custom_write(uint32_t reg, uint16_t v, int hpos, bool from_copper) {
     AMIGA_TRACE_REG(reg, v, hpos, from_copper);
     (void)from_copper;
+    bus_last = v;
     if (display_reg(reg)) { denise_write(reg, v, hpos); return; }
     if (reg >= R_BLTCON0 && reg <= R_BLTADAT) { blitter_write(reg, v); return; }
     if (reg >= R_AUD0LCH && reg < R_AUD0LCH + 0x40) { AMIGA_STAT(amiga_stat_audw); amiga_aud_written = true; paula_write(reg, v); return; }
@@ -138,7 +146,7 @@ AMIGA_HOT void custom_write(uint32_t reg, uint16_t v, int hpos, bool from_copper
     }
 }
 
-void custom_state(st_t *s) { st_u16(s, &clxcon); }
+void custom_state(st_t *s) { st_u16(s, &clxcon); st_u16(s, &bus_last); }
 
 void custom_reset(void) {
     A.dmacon = 0; A.intena = 0; A.intreq = 0; A.adkcon = 0;
@@ -146,6 +154,7 @@ void custom_reset(void) {
     A.beamcon0 = 0x0020;                                 // PAL
     clxcon = 0;
     A.ipl_cur = A.ipl_pending = 0;
+    bus_last = 0;
     amiga_update_ipl();
 }
 

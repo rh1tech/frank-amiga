@@ -21,9 +21,15 @@ uint8_t  Config::crt          = 0;
 uint8_t  Config::tv_ntsc      = 0;
 uint8_t  Config::crt_strength = 5;
 bool     Config::CursorAsJoy  = false;
+bool     Config::KeyAsMouse   = false;
 uint8_t  Config::joy_swap     = 0;
 uint8_t  Config::audio_out    = 0;
 uint8_t  Config::volume       = 16;
+uint8_t  Config::audio_filter = 0;
+uint8_t  Config::stereo_sep   = 100;
+uint8_t  Config::drive_sound  = 0;
+uint8_t  Config::scanlines    = 0;
+uint8_t  Config::vga_colour   = 0;
 #ifndef AMIGA_DEFAULT_VMODE
 #define AMIGA_DEFAULT_VMODE 3                // VM_720x576_50: the whole picture at the Amiga's rate
 #endif
@@ -49,6 +55,9 @@ std::string Config::hdf2_raw  = "";
 std::string Config::cd        = "";
 bool     Config::df0_wp       = false;
 uint8_t  Config::df0_disk     = 0;
+uint8_t  Config::floppy_speed = 4;
+bool     Config::warp_load    = false;
+bool     Config::warp         = false;
 uint8_t  Config::persist_slot = 1;
 uint8_t  Config::drives       = 0;
 bool     Config::loaded       = false;
@@ -133,6 +142,7 @@ void Config::load() {
         string j;
         if (nvs_get_str("joykeys", j, sts)) CursorAsJoy = j == "arrows";
     }
+    nvs_get_b  ("key_as_mouse",  KeyAsMouse,   sts);
     nvs_get_u8 ("joy_swap",      joy_swap,     sts);
     {
         string a;
@@ -140,6 +150,16 @@ void Config::load() {
     }
     nvs_get_u8 ("volume",        volume,       sts);
     if (volume > 16) volume = 16;
+    nvs_get_u8 ("audio_filter",  audio_filter, sts);
+    if (audio_filter > 3) audio_filter = 0;
+    nvs_get_u8 ("stereo_sep",    stereo_sep,   sts);
+    if (stereo_sep > 100) stereo_sep = 100;
+    nvs_get_u8 ("drive_sound",   drive_sound,  sts);
+    if (drive_sound > 3) drive_sound = 0;
+    nvs_get_u8 ("scanlines",     scanlines,    sts);
+    if (scanlines > 2) scanlines = 0;
+    nvs_get_u8 ("vga_colour",    vga_colour,   sts);
+    if (vga_colour > 3) vga_colour = 0;
     {
         string m;
         if (nvs_get_str("machine", m, sts)) {
@@ -171,6 +191,9 @@ void Config::load() {
     if (!nvs_get_str("hdf2_raw", hdf2_raw,     sts)) hdf2_raw.clear();
     if (!nvs_get_str("cd",       cd,           sts)) cd.clear();
     nvs_get_u8 ("df0_disk",      df0_disk,     sts);
+    nvs_get_u8 ("floppy_speed",  floppy_speed, sts);
+    if (floppy_speed != 1 && floppy_speed != 2 && floppy_speed != 8) floppy_speed = 4;
+    nvs_get_b  ("warp_load",     warp_load,    sts);
     nvs_get_u8 ("persist_slot",  persist_slot, sts);
     if (persist_slot < 1 || persist_slot > 40) persist_slot = 1;
     nvs_get_u8 ("drives",        drives,       sts);
@@ -230,6 +253,8 @@ bool Config::save() {
     nvs_set_b(buf, "df0_wp",        df0_wp);
     nvs_set_i(buf, "df0_disk",      df0_disk);
     nvs_set_i(buf, "drives",        drives);
+    nvs_set_i(buf, "floppy_speed",  floppy_speed);
+    nvs_set_b(buf, "warp_load",     warp_load);
     nvs_set_str(buf, "hdf",         hdf.c_str());
     nvs_set_str(buf, "hdf_raw",     hdf_raw.c_str());
     nvs_set_str(buf, "hdf2",        hdf2.c_str());
@@ -241,13 +266,19 @@ bool Config::save() {
     nvs_set_i(buf, "diag_cpu",      diag_cpu);
     nvs_set_str(buf, "audio",       audio_out == 1 ? "hdmi" : audio_out == 2 ? "analog" : "both");
     nvs_set_i(buf, "volume",        volume);
+    nvs_set_i(buf, "audio_filter",  audio_filter);
+    nvs_set_i(buf, "stereo_sep",    stereo_sep);
+    nvs_set_i(buf, "drive_sound",   drive_sound);
     nvs_set_i(buf, "mouse_sens",    mouse_sens);
     nvs_set_i(buf, "mouse_invert",  mouse_invert);
     nvs_set_str(buf, "tv",          tv_ntsc ? "ntsc" : "pal");
     nvs_set_i(buf, "crt",           crt);
     nvs_set_i(buf, "crt_strength",  crt_strength);
+    nvs_set_i(buf, "scanlines",     scanlines);
+    nvs_set_i(buf, "vga_colour",    vga_colour);
     nvs_set_str(buf, "joykeys",     CursorAsJoy ? "arrows" : "off");
     nvs_set_i(buf, "joy_swap",      joy_swap);
+    nvs_set_b(buf, "key_as_mouse",  KeyAsMouse);
     nvs_set_i(buf, "hdmi_vmode",    hdmi_vmode);
     nvs_set_i(buf, "vga_vmode",     vga_vmode);
     nvs_set_i(buf, "hpos",          hpos);

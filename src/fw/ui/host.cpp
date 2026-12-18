@@ -31,9 +31,10 @@
 #include "settings.h"
 #include "snapshot.h"
 #include "ui_dialog.h"
+#include "ui_model.h"
 
 static uint8_t entries_mem[40 * 1024] FRANK_PSRAM_BSS __attribute__((aligned(4)));
-static uint8_t dyn_mem[8 * 1024] FRANK_PSRAM_BSS __attribute__((aligned(4)));
+static uint8_t dyn_mem[sizeof(ui_dynrows_t)] FRANK_PSRAM_BSS __attribute__((aligned(4)));
 
 extern "C" {
 

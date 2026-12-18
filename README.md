@@ -35,7 +35,7 @@ Screenshots are from a FRANK PGA (M2) through a capture card.
 | Core | [pico-amiga](https://github.com/drewpo28/pico-amiga) by Drew: Musashi 68000 / 68EC020, chipset run in line slices | [Omega](https://github.com/h5n1xp/Omega) by Matt Parsons, via [rp2350-amiga](https://github.com/fboldog/rp2350-amiga) by fboldog: CPU and chipset on the slave, slot by slot; Denise on the master |
 | Machines | A500, A500+, A600, A1200, CD32 | A500, A1200 |
 | Disks | ADF, DMS, IPF, SCP, `.m3u` sets, HDF, WHDLoad `.lha` (A600 / A1200), CD32 `.iso` / `.cue` | ADF, IPF, SCP (with Copylock timing), HDF |
-| Video | HDMI (HSTX or PIO) with sound, DVI, VGA, composite PAL / NTSC (M2); 720x576@50 (default), 640x480@60, 720x480@60, 800x600@60; a CRT look (scanlines, aperture grille) on HSTX | HDMI 640x480@50/60 |
+| Video | HDMI (HSTX or PIO) with sound, DVI, VGA, composite PAL / NTSC (M2); 720x576@50 (default), 640x480@60, 720x480@60, 800x600@60; a CRT look (scanlines, aperture grille) on HSTX, scanlines on PIO HDMI and VGA | HDMI 640x480@50/60 |
 | Status | runs on the FRANK PGA (M2); see [Status](#status) | ported to the FRANK Next, not yet run there (developed on the FRANK Core 2 Proto) |
 
 What the second chip buys is in [Why two chips](#why-two-chips-accuracy).
@@ -90,16 +90,24 @@ chosen one does not suit it. Pick a disk in F11 and the machine starts. The two 
 ## Keys
 
 - **F12** settings: Machine (model, Kickstart, memory, chip bus, reset, cold
-  start), Drives (DF0-DF3, drive count, hard disk, CD), Snapshots, Audio,
-  Input (arrow keys as joystick, pad ports, mouse speed, invert mouse Y),
-  Display (video mode or TV system, position, centring, frame skipping, drive
-  icon, performance meter, CRT effect and scanline strength), Save settings.
+  start), Drives (DF0-DF3, drive count, floppy speed 1x-8x, warp while
+  loading, hard disk, CD; the pickers browse the card's folders, a big one
+  a page at a time), Snapshots, Audio (volume, output, the A500's or
+  A1200's filter, stereo separation, drive sound), Input (arrow keys as
+  joystick, keypad as mouse, pad ports, mouse speed, invert mouse Y), Display
+  (video mode or TV system, position, centring, frame skipping, drive icon,
+  performance meter, CRT effect and scanline strength on HSTX, scanlines on
+  PIO HDMI and VGA, VGA colours), Save settings.
   Enter or a pad's A opens and changes, Esc or B goes back, the arrows move.
 - **F11** file browser: a disk goes into a drive or boots; a Kickstart, hard
   disk, WHDLoad archive, CD image or snapshot does what it is for; a letter
   jumps to the first name with it.
 - **DEL held at power-on**: plain DVI, the sound on the board's own output and
   the default video mode, saved (for a display that shows nothing).
+- **Win+F2** warp (as fast as the board goes, silent), **Win+J** arrow keys
+  as joystick, **Win+M** keypad as mouse (8 2 4 6 and the diagonals move it,
+  0 / 5 left button, . / Enter right): each says what it did at the top of
+  the screen.
 - Insert = Help, Windows keys = Amiga keys, Menu = right Amiga.
 - Joystick (port 2): USB/XInput/NES pad 1 (port 1: pad 2), or the arrow keys
   with Right Ctrl as fire (Input > Arrow keys as joystick).
@@ -122,8 +130,17 @@ On a FRANK PGA (M2) at 504 MHz, one chip:
   640x480@60 and 720x480@60, VGA, and composite PAL / NTSC (M2). PIO HDMI runs
   on the PGA's pins and on a Waveshare RP2350-PiZero (Z0), with a keyboard on
   either of its USB sockets.
-- Known issues: Pinball Fantasies' IPF does not boot. Copylock-timed disk
-  tracks play at a uniform bit rate (the two-chip build has their timing).
+- Copylock: a flux image's timed track (its bit cells vary) turns at its real
+  speed, with its index at the track's start, sync words that come round as
+  the disk turns and a working DSKBYTR - Sensible World of Soccer 96/97
+  passes Rob Northen's Copylock.
+- Pinball Fantasies' IPF is the AGA version: its boot block wants Kickstart
+  2.0 or later (it boots on the A600 / A1200 with AROS, up to its manual
+  question); on Kickstart 1.3 it stays at the insert-disk screen, as on an
+  A500.
+- In the 480-line modes and on composite the picture follows what the Amiga
+  shows: 240 lines or fewer centred, a full 256-line PAL screen from its top
+  (the bottom 16 lines go; 720x576 shows them all).
 - Two chips: ported to the FRANK Next on frank-sdk; it builds, but has not been
   run on a Next yet.
 
@@ -132,7 +149,9 @@ On a FRANK PGA (M2) at 504 MHz, one chip:
 The idea of a full Amiga on one RP2350, and the emulator core of the
 single-chip build, come from Drew's
 [pico-amiga](https://github.com/drewpo28/pico-amiga). frank-amiga took it at
-commit [`6864abe`](https://github.com/drewpo28/pico-amiga/commit/6864abe) and
+commit [`6864abe`](https://github.com/drewpo28/pico-amiga/commit/6864abe),
+took the emulation fixes of
+[v0.1.2](https://github.com/drewpo28/pico-amiga/releases/tag/v0.1.2), and
 kept, from it:
 
 - the emulation (`src/amiga/`): Agnus, Denise, Paula, the CIAs, copper,
@@ -179,7 +198,11 @@ flux tracks need.
   frank-sdk's tv-software encoder fed from the framebuffer's rows, hires
   pixel pairs averaged, the menus in its 640x480 interlaced mode.
 - The CRT look (frank-nes's) on HSTX: scanlines and an aperture grille, done
-  on the expanded pixel words with shifts and masks.
+  on the expanded pixel words with shifts and masks. On PIO HDMI and VGA,
+  pico-amiga's Light / Dark scanlines and its VGA colour modes.
+- Back from DVI to HDMI at run time the HDMI link drops for a quarter of a
+  second, so that a sink that locked on the DVI picture takes HDMI (and its
+  sound) anew (frank-sdk's hdmi_pio fix).
 - HSTX: an interlaced row's two lines no longer share a line buffer (the
   second overwrote the first while it was being sent).
 - The PIO scan-out's pixel characters are now the ones a TMDS encoder sends

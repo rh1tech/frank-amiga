@@ -48,6 +48,7 @@ bool video_del_at_power_on(void);   // frank_video_force_dvi() was called (the D
 // clk_sys `mhz`, else 720x576.  Returns the mode taken.
 int  video_set_mode(int vm, int mhz);
 int  video_mode(void);
+void video_follow_picture(void);    // after each frame: the short modes follow the picture
 // Video > Picture > Position (0 / 1): where a window smaller than the picture
 // sits in it (640x480).  Takes hold from the next output line.
 void video_set_hpos(int hpos);
@@ -56,6 +57,19 @@ extern video_timing_t video_cur_timing;
 extern video_window_t video_cur_window;
 static inline const video_timing_t *video_timing(void) { return &video_cur_timing; }
 static inline const video_window_t *video_window(void) { return &video_cur_window; }
+
+// Video > Picture > Scanlines (Config::scanlines): each framebuffer row is two
+// output lines, and with this the second is darker - VIDEO_SCAN_LIGHT to 3/4,
+// VIDEO_SCAN_DARK to half.  An interlaced row (AMIGA_ROW_LACE4: each line its
+// own field) is left alone.  Read by the scanout line by line: live.
+enum { VIDEO_SCAN_OFF, VIDEO_SCAN_LIGHT, VIDEO_SCAN_DARK };
+extern volatile uint8_t video_scanlines;
+// A 0x0RGB colour (or two, one in each half of a word) on such a line: each
+// nibble less a quarter, or halved - no borrow crosses a nibble.
+static inline uint32_t video_dim(uint32_t c, int s) {
+    return s == VIDEO_SCAN_DARK ? (c >> 1) & 0x07770777u
+         : s == VIDEO_SCAN_LIGHT ? c - ((c >> 2) & 0x03330333u) : c;
+}
 
 // Start scanout. Call on the core that will own the DMA IRQ (core 1).  HDMI also
 // carries the sound in its data islands, fed by audio_out.c's tick (hdmi_audio.c).
@@ -94,6 +108,10 @@ uint32_t vga_frames(void);
 uint32_t vga_lines(void);
 uint32_t vga_frame_lines(void);
 uint32_t vga_late_lines(void);
+// Video > Output > Colour (Config::vga_colour): how a 4-bit channel reaches the
+// ladder's 2 bits.  Live; before vga_start it only picks the first tables.
+enum { VGA_COLOUR_DITHER, VGA_COLOUR_CHECKER, VGA_COLOUR_SOLID, VGA_COLOUR_DITHER4 };
+void vga_set_colour(int mode);
 
 #ifdef __cplusplus
 }

@@ -7,7 +7,7 @@ screens take (fire, a left click, Space, Return), wait, then read the PERF
 lines (perf_log.c) for a few seconds and grab a frame. Prints drawn fps
 (emulated less skipped), emu ms and the last PC per game.
 
-  tools/game_check.py [--out DIR] [--boot-wait 40] DISK[+DF1]...
+  tools/game_check.py [--out DIR] [--boot-wait 40] DISK[|DF1]...
 
 SPDX-License-Identifier: GPL-3.0-or-later
 """
@@ -37,8 +37,8 @@ def main():
         s.write(f"~C {line}~".encode()); time.sleep(wait)
 
     for disk in a.disks:
-        name = disk.split("+")[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        cmd("boot " + " ".join(f'"{p}"' for p in disk.split("+")))
+        name = disk.split("|")[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        cmd("boot " + " ".join(f'"{p}"' for p in disk.split("|")))
         time.sleep(a.boot_wait)
         for c in ("joy 1 16", "joy 1 0", "mouse 0 0 1", "mouse 0 0 0", "key space", "key enter"):
             cmd(c, 0.5)
@@ -54,6 +54,7 @@ def main():
                 if m:
                     rows.append((float(m.group(1)), float(m.group(2)), int(m.group(3))))
         cmd("perf off")
+        rows = rows[1:] if len(rows) > 1 else rows   # the first line counts from before `perf on`
         shot(f"{a.out}/{name}.png")
         s.read(1 << 16)
         cmd("stat", 0.6)

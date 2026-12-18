@@ -183,6 +183,8 @@ add_executable(frank-amiga
     src/fw/ui/ui_tree.cpp src/fw/ui/host.cpp src/fw/ui/stats.c
 )
 target_include_directories(frank-amiga PRIVATE src/fw src/fw/ui src/fw/menu src/ui src/flux)
+# a menu list's rows (src/ui/ui_model.h): a page of a card's folder (ui_tree.cpp browse_build)
+target_compile_definitions(frank-amiga PRIVATE UI_DYN_MAX_ROWS=100)
 string(TOLOWER "${FRANK_BOARD}" AMIGA_BOARD_TAG)
 target_compile_definitions(frank-amiga PRIVATE
     FW_NAME="frank-amiga" FW_VERSION="${AMIGA_VERSION}" PORT_VERSION="${AMIGA_VERSION}"

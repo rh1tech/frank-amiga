@@ -20,6 +20,7 @@
 #include "settings.h"
 #include "flux.h"
 #include "frank/platform.h"
+#include "frank/psram.h"
 #include "pico/stdlib.h"
 
 #define KB 1024u
@@ -302,18 +303,22 @@ bool machine_select_rom(amiga_config_t *cfg) {
 
 
 // ---- the CD32: its NVRAM and its disc -----------------------------------------------
-// The NVRAM (1 KB: the games' saves) is on the heap while the machine is a CD32
+// The NVRAM (1 KB: the games' saves) is in PSRAM while the machine is a CD32
 // and in /amiga/cd32.nvram on the card; written back a second after the Amiga
-// last touched it (machine_frame).
+// last touched it (machine_frame).  PSRAM, not the heap, as the disc below:
+// on the Z0 the heap is what SRAM the hot paths leave (pico-amiga d63eadc:
+// PICO_DV ran out with a CD and a hard disk in).
 #define CD32_NVRAM "/amiga/cd32.nvram"
+static uint8_t s_nvram_mem[1024] FRANK_PSRAM_BSS;
 static uint8_t *s_nvram;
 static uint8_t s_nvram_wait;
 
 static uint8_t *nvram_get(bool cd32) {
-    if (!cd32) { free(s_nvram); s_nvram = NULL; return NULL; }
+    if (!cd32) { s_nvram = NULL; return NULL; }
     if (s_nvram) return s_nvram;
-    s_nvram = (uint8_t *)calloc(1, 1024);
-    if (s_nvram) load_file(CD32_NVRAM, s_nvram, 1024);
+    s_nvram = s_nvram_mem;
+    memset(s_nvram, 0, sizeof s_nvram_mem);
+    load_file(CD32_NVRAM, s_nvram, 1024);
     return s_nvram;
 }
 
@@ -328,12 +333,17 @@ void machine_frame(void) {
     UINT n;
     f_mkdir("/amiga");
     if (f_open(&f, CD32_NVRAM, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
-    f_write(&f, s_nvram, 1024, &n);
+    uint8_t half[512];                   // through SRAM, a half at a time (pico-amiga's)
+    for (int i = 0; i < 2; i++) {
+        memcpy(half, s_nvram + 512 * i, 512);
+        f_write(&f, half, 512, &n);
+    }
     f_close(&f);
 }
 
-// The disc: the TOC and one open track file on the heap while it is in (a sheet
-// with a file a track has one open at a time).  Akiko asks for a sector 75 or
+// The disc: the TOC and one open track file in PSRAM while it is in (a sheet
+// with a file a track has one open at a time; 2.5 KB the Z0's heap has not
+// to spare, pico-amiga fd6cf48).  Akiko asks for a sector 75 or
 // 150 times a second (cd_sector, from the emulation).
 // Reading ahead, a few sectors a frame: the buffer (CD_AHEAD of PSRAM) is a ring
 // of whole sectors, topped up between frames (machine_frame) by CD_STEP sectors in
@@ -360,6 +370,7 @@ struct CdDisc {
     std::vector<std::string> names;     // the sheet's FILEs
 };
 static CdDisc *s_cd;
+alignas(CdDisc) static uint8_t s_cd_mem[sizeof(CdDisc)] FRANK_PSRAM_BSS;   // s_cd lives here
 static std::string s_cd_path;
 
 static uint32_t cd_file_cb(void *ctx, int index, const char *name) {
@@ -469,13 +480,12 @@ bool machine_set_cd(const char *path) {
     amiga_set_cd(NULL);
     if (s_cd) {
         if (s_cd->open >= 0) f_close(&s_cd->f);
-        delete s_cd;
+        s_cd->~CdDisc();
         s_cd = NULL;
     }
     s_cd_path.clear();
     if (!path || !*path) return true;
-    CdDisc *d = new (std::nothrow) CdDisc;
-    if (!d) return false;
+    CdDisc *d = new (s_cd_mem) CdDisc;
     d->open = -1;
     d->c_lsn = d->c_n = d->c_cap = 0;
     const std::string p = path;
@@ -498,7 +508,7 @@ bool machine_set_cd(const char *path) {
         d->names.push_back(p.substr(p.find_last_of('/') + 1));
         ok = cd_from_iso((uint32_t)fi.fsize, &d->toc);
     }
-    if (!ok) { delete d; return false; }
+    if (!ok) { d->~CdDisc(); return false; }
     s_cd = d;
     s_cd_path = path;
     printf("cd: %s, %d track%s, %u MB\n", path, d->toc.tracks, d->toc.tracks == 1 ? "" : "s",

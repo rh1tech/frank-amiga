@@ -8,6 +8,9 @@
 //   pad 1 -> the joystick in port 2 (games), pad 2 -> port 1; d-pad or
 //   left stick, A (south) fire, B (east) the second button / CD32 blue
 //   with Config::CursorAsJoy the arrows are port 2's joystick, Right Ctrl fire
+//   Win+J toggles that, Win+M the keypad as the port 1 mouse (KeyAsMouse),
+//   Win+F2 warp; the letter or F-key does not reach the Amiga (Win does: its
+//   Amiga key), a notice at the top says what changed (pico-amiga's keys)
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "input.h"
@@ -16,6 +19,8 @@
 #include "frank/input.h"
 #include "amiga.h"
 #include "app/Config.h"
+#include "settings.h"
+#include "stats.h"
 
 static uint8_t hid2amiga[256];       // 0x80 | the Amiga raw key, 0 = none
 #define A(hid, ami) hid2amiga[hid] = (uint8_t)((ami) | 0x80u)
@@ -73,6 +78,8 @@ static bool menu_open;                 // keys go to input_ui_key
 static uint16_t uiq[UIQ];
 static unsigned uiq_head, uiq_tail;
 static bool shift_l, shift_r;
+static bool gui_l, gui_r;              // Win: the hotkeys' modifier (input still the Amiga keys)
+static uint8_t kp_held[2];             // keypad keys down while KeyAsMouse (KP_*)
 static uint8_t ui_held[256 / 8];       // HID usages down while a menu is open
 
 void input_init(void) {
@@ -109,10 +116,46 @@ static void amiga_hid(uint8_t hid, bool down) {
     amiga_key(a & 0x7F, down);
 }
 
+// Keyboard as mouse (Config::KeyAsMouse, Win+M; pico-amiga's): the keypad
+// drives the port 1 mouse - 8 2 4 6 and the diagonals 7 9 1 3 move it, faster
+// the longer they are held; 0 and 5 are the left button, . and Enter the right
+// one.  Such keys do not reach the Amiga while it is on.
+enum { KP_1, KP_2, KP_3, KP_4, KP_5, KP_6, KP_7, KP_8, KP_9, KP_0, KP_DOT, KP_ENTER };
+static int kp_index(uint8_t hid) {
+    if (hid >= 0x59 && hid <= 0x61) return KP_1 + (hid - 0x59);
+    if (hid == 0x62) return KP_0;
+    if (hid == 0x63) return KP_DOT;
+    if (hid == 0x58) return KP_ENTER;
+    return -1;
+}
+static bool kp(int k) { return (kp_held[k >> 3] >> (k & 7)) & 1; }
+
+static void keypad_mouse(int *dx, int *dy, bool *lmb, bool *rmb) {
+    static uint8_t held_frames;                  // frames a direction has been held
+    *dx = *dy = 0;
+    *lmb = *rmb = false;
+    if (!Config::KeyAsMouse) { held_frames = 0; return; }
+    const int x = (kp(KP_6) || kp(KP_9) || kp(KP_3)) - (kp(KP_4) || kp(KP_7) || kp(KP_1));
+    const int y = (kp(KP_2) || kp(KP_1) || kp(KP_3)) - (kp(KP_8) || kp(KP_7) || kp(KP_9));
+    if (x || y) {
+        // 1 count a frame at first (a lowres pixel: fine placing), 12 after ~1 s.
+        const int speed = held_frames < 8 ? 1 : held_frames < 50 ? 1 + (held_frames - 8) / 4 : 12;
+        if (held_frames < 255) held_frames++;
+        *dx = x * speed;
+        *dy = y * speed;
+    } else {
+        held_frames = 0;
+    }
+    *lmb = kp(KP_0) || kp(KP_5);
+    *rmb = kp(KP_DOT) || kp(KP_ENTER);
+}
+
 static void key_event(uint8_t hid, bool down) {
     kb_seen = true;
     if (hid == 0xE1) shift_l = down;
     if (hid == 0xE5) shift_r = down;
+    if (hid == 0xE3) gui_l = down;
+    if (hid == 0xE7) gui_r = down;
     if (menu_open) {
         if (down) ui_held[hid >> 3] |= (uint8_t)(1u << (hid & 7));
         else      ui_held[hid >> 3] &= (uint8_t)~(1u << (hid & 7));
@@ -125,6 +168,31 @@ static void key_event(uint8_t hid, bool down) {
     if (down && hid == 0x45) { menu_req = INPUT_MENU_SETTINGS; return; }   // F12
     if (down && hid == 0x44) { menu_req = INPUT_MENU_FILES; return; }      // F11
     if (hid == 0x45 || hid == 0x44) return;
+    // Win+J: keyboard as joystick, Win+M: the keypad as mouse, Win+F2: warp.
+    if ((hid == 0x0D || hid == 0x10 || hid == 0x3B) && (gui_l || gui_r)) {
+        if (!down) return;
+        if (hid == 0x0D) {
+            Config::CursorAsJoy = !Config::CursorAsJoy;
+            key_joy = 0;
+            stats_notice(Config::CursorAsJoy ? "Keyboard joystick on" : "Keyboard joystick off");
+        } else if (hid == 0x10) {
+            Config::KeyAsMouse = !Config::KeyAsMouse;
+            kp_held[0] = kp_held[1] = 0;
+            stats_notice(Config::KeyAsMouse ? "Keyboard mouse on" : "Keyboard mouse off");
+        } else {
+            settings_toggle_warp();
+            stats_notice(Config::warp ? "Warp on" : "Warp off");
+        }
+        return;
+    }
+    if (Config::KeyAsMouse) {
+        const int k = kp_index(hid);
+        if (k >= 0) {
+            if (down) kp_held[k >> 3] |= (uint8_t)(1u << (k & 7));
+            else      kp_held[k >> 3] &= (uint8_t)~(1u << (k & 7));
+            return;
+        }
+    }
     if (Config::CursorAsJoy) {
         const uint8_t b = arrow_bit(hid);
         if (b) {
@@ -165,6 +233,7 @@ void input_release_all(void) {
     for (int h = 0; h < 256; h++)
         if (held[h >> 3] & (1u << (h & 7))) amiga_hid((uint8_t)h, false);
     key_joy = 0;
+    kp_held[0] = kp_held[1] = 0;
     uiq_head = uiq_tail = 0;
     menu_open = false;
 }
@@ -196,13 +265,18 @@ void input_frame(void) {
         mouse_dy += (Config::mouse_invert ? -dy : dy) * Config::mouse_sens / 256;
         mouse_btn = btn;
     }
+    int kx, ky;
+    bool kl, kr;
+    keypad_mouse(&kx, &ky, &kl, &kr);
+    mouse_dx += kx;
+    mouse_dy += ky;
     // The Amiga's counters are 8 bits: at most 127 counts a frame.
     int mx = mouse_dx < -127 ? -127 : mouse_dx > 127 ? 127 : mouse_dx;
     int my = mouse_dy < -127 ? -127 : mouse_dy > 127 ? 127 : mouse_dy;
     mouse_dx -= mx;
     mouse_dy -= my;
     const uint8_t b = mouse_btn | inj_mouse_btn;
-    amiga_mouse(mx, my, b & 1, (b & 2) != 0);
+    amiga_mouse(mx, my, (b & 1) || kl, (b & 2) || kr);
 
     // Port 2 (index 1): the first pad, the arrows, the console; port 1 the second pad.
     const int p2 = Config::joy_swap ? 1 : 0;

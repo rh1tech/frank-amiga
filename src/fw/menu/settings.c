@@ -40,6 +40,9 @@ const ui_option_t ui_opt_offon[2] = {{"Off", 0, NULL}, {"On", 1, NULL}};
 
 void ui_dyn_clear(ui_dynrows_t *d) { d->n = 0; d->focus_set = false; }
 
+static bool reopen_req;
+void ui_dyn_reopen(void) { reopen_req = true; }
+
 void ui_dyn_add(ui_dynrows_t *d, const char *lbl, const char *val, const int32_t tag, const bool dimmed) {
     if (d->n >= UI_DYN_MAX_ROWS) return;
     snprintf(d->label[d->n], UI_DYN_LABEL_LEN, "%s", lbl ? lbl : "");
@@ -383,7 +386,9 @@ void ui_menu_run(void) {
             if ((in & UI_BTN_A) && dyn->n && !dyn->dim[list_sel]) {
                 focus = F_ITEMS;   /* back to the item, showing its new value */
                 show();
+                reopen_req = false;
                 if (list_node->rowkey) list_node->rowkey(dyn->tag[list_sel], 0);
+                if (reopen_req) { reopen_req = false; open_list(list_node); }   /* into a folder */
             }
             if (in & UI_BTN_B) focus = F_ITEMS;
             build_items();

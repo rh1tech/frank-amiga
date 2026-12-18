@@ -19,12 +19,18 @@ public:
     static uint8_t  tv_ntsc;        // composite: NTSC instead of PAL (from the next start)
     static uint8_t  crt;            // the CRT look (HSTX): 0 off, 1 scanlines, 2 scanlines + grille
     static uint8_t  crt_strength;   // how dark the scanlines are, 0..10
+    static uint8_t  scanlines;      // PIO HDMI and VGA: 0 off, 1 light, 2 dark (video_scanlines)
+    static uint8_t  vga_colour;     // VGA: 0 dither 2x2, 1 checkerboard, 2 solid, 3 dither 4x4 (vga_set_colour)
     static uint8_t  mouse_invert;   // 1: the mouse's Y the other way round (frank-sdk hands it up = +)
-    static bool     CursorAsJoy;    // cursor keys + Right Ctrl/Alt drive the joystick in port 2
+    static bool     CursorAsJoy;    // cursor keys + Right Ctrl/Alt drive the joystick in port 2 (Win+J)
+    static bool     KeyAsMouse;     // the keypad drives the port 1 mouse (Win+M, input.cpp keypad_mouse)
     static uint8_t  joy_swap;       // 1: the first pad is port 1's joystick, the second port 2's
     // Sound
     static uint8_t  audio_out;      // 0 both (HDMI and the analog output frank-sdk finds), 1 HDMI only, 2 analog only
     static uint8_t  volume;         // 0..16 (16 = full scale)
+    static uint8_t  audio_filter;   // 0 auto (by machine), 1 A500, 2 A1200, 3 off (amiga_set_audio_filter)
+    static uint8_t  stereo_sep;     // percent: 100 (the Amiga's), 75, 50, 25, 0 (mono)
+    static uint8_t  drive_sound;    // 0 off, 1 quiet, 2 normal, 3 loud (amiga_set_drive_sound)
     // Video
     static uint8_t  hdmi_vmode;     // video_modes.h VM_*; read at boot, a change reboots
     static uint8_t  vga_vmode;
@@ -50,6 +56,9 @@ public:
     static bool     df0_wp;         // DF0 write-protected
     static uint8_t  drives;         // floppy drives: 0 Auto (one per disk of a set), 1..4
     static uint8_t  df0_disk;       // df0 is an .m3u disk set: the disk in the drive (0-based)
+    static uint8_t  floppy_speed;   // 1 (a real drive), 2, 4, 8 (amiga_set_floppy_speed)
+    static bool     warp_load;      // warp while a disk loads (settings_warp)
+    static bool     warp;           // as fast as the board goes, silent (Win+F2; main.c); never saved
     // Snapshots (snapshot.cpp)
     static uint8_t  persist_slot;   // the quick slot (1..40)
 

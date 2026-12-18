@@ -205,6 +205,8 @@ static void cmd_boot(const char *a) {
 
 static void cmd_kick(const char *a) {
     while (*a == ' ') a++;
+    char w[1][160] = { "" };
+    if (*a == '"') { words(a, w, 1); a = w[0]; }   // "quoted", as boot's paths
     if (!strncmp(a, "rom:", 4)) Config::kick = a + 4;
     else { Config::kick = "sd"; Config::kick_file = a; }
     const bool ok = machine_apply_kickstart();
