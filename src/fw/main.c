@@ -11,8 +11,8 @@
 // The PSRAM block the Amiga takes (FRANK_PSRAM_BSS, `amiga_mem`):
 //   +0       chip RAM, 2 MB (the A500's slow RAM is its second 512 KB)
 //   +2 MB    Kickstart ROM buffer (512 KB), extended ROM buffer (512 KB)
-//   +3 MB    16 KB the meter's spare, the floppy's MFM track (16 KB), the
-//            audio ring (16 KB), 12 KB spare
+//   +3 MB    16 KB spare, the floppy's MFM track (16 KB), the audio ring
+//            (16 KB), 12 KB spare
 //   +3 MB + 60 KB   the DMS area and the fast RAM board (machine.cpp)
 // ROMs: the built-in ones (roms.cmake, ROMS_DIR at build time) or the card's.
 // Settings: /amiga/frank-amiga.ini (config.cpp).
@@ -114,7 +114,6 @@ int main(void) {
     cfg.chip_ram = ps;              // sizes and chipset: machine_select_rom (Config::machine)
     cfg.slow_ram = ps + 512 * KB;
     uint8_t *const hi = ps + CHIP_AREA + 1 * MB;
-    stats_buffer(hi);                // 16 KB
     cfg.track = (uint16_t *)(hi + 16 * KB);
     int16_t *audio_ring = (int16_t *)(hi + 32 * KB);
     machine_init(ps + CHIP_AREA, ps + CHIP_AREA + 512 * KB, hi + MISC,

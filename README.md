@@ -108,7 +108,7 @@ chosen one does not suit it. Pick a disk in F11 and the machine starts. The two 
   as joystick, **Win+M** keypad as mouse (8 2 4 6 and the diagonals move it,
   0 / 5 left button, . / Enter right): each says what it did at the top of
   the screen.
-- Insert = Help, Windows keys = Amiga keys, Menu = right Amiga.
+- Win+H = Help, Windows keys = Amiga keys, Menu = right Amiga.
 - Joystick (port 2): USB/XInput/NES pad 1 (port 1: pad 2), or the arrow keys
   with Right Ctrl as fire (Input > Arrow keys as joystick).
 

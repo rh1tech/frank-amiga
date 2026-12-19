@@ -28,7 +28,6 @@
 #include "ui_font.h"
 #include "video.h"
 
-static uint16_t *line;               /* amiga_fb_line's output (PSRAM) */
 static char text[24];
 static volatile bool meter_on, icon_fd, icon_hd;
 static uint16_t meter_col;
@@ -51,8 +50,6 @@ static const char *const kHdd[ICON_H] = {
     "BBBBBBBB", "BBBBBAAB", "BBBBBBBB", "........",
 };
 
-void stats_buffer(void *psram16k) { line = (uint16_t *)psram16k; }
-
 void stats_notice(const char *msg) {
     snprintf(note, sizeof note, "%s", msg);
     const video_window_t *w = video_window();
@@ -63,16 +60,26 @@ void stats_notice(const char *msg) {
 }
 bool stats_active(void) { return meter_on; }
 
-static uint16_t *to_direct(amiga_row_t *r) {
-    if (r->mode != AMIGA_ROW_DIRECT && line) {
-        amiga_fb_line(r, 0, line);
-        for (int x = 0; x < AMIGA_FB_W; x++) r->px.rgb[x] = line[2 * x];
-        r->mode = AMIGA_ROW_DIRECT;
+// A row made DIRECT in place: each lowres column the first hires pixel of its
+// pair (field 0's of a LACE4 row), as amiga_fb_line shows it.  IDX8 goes
+// forwards (column x reads byte 2x before writing bytes 2x and 2x + 1), LACE4
+// backwards (it reads byte x, below the bytes 2x and up already written).
+// Expanded through a PSRAM line and read back, as up to 2.03, a row took
+// 130-220 us of core 1, which builds the PIO HDMI lines between such steps two
+// ahead (32 us a line): with the meter or the drive icon up, ~100 lines a
+// second went out late and the sink lost the picture (Z0, loading Workbench).
+static uint16_t *__not_in_flash_func(to_direct)(amiga_row_t *r) {
+    uint16_t *const d = r->px.rgb;
+    if (r->mode == AMIGA_ROW_IDX8) {
+        for (int x = 0; x < AMIGA_FB_W; x++) d[x] = r->pal[r->px.idx[2 * x] & 63];
+    } else if (r->mode == AMIGA_ROW_LACE4) {
+        for (int x = AMIGA_FB_W - 1; x >= 0; x--) d[x] = r->pal[r->px.nib[0][x] >> 4];
     }
-    return r->mode == AMIGA_ROW_DIRECT ? r->px.rgb : NULL;
+    r->mode = AMIGA_ROW_DIRECT;
+    return d;
 }
 
-void stats_row(void *ctx, int row, amiga_row_t *r) {
+void __not_in_flash_func(stats_row)(void *ctx, int row, amiga_row_t *r) {
     (void)ctx;
     const int y = row - top_row;
     const bool m = meter_on && y >= 0 && y < METER_H;
@@ -80,8 +87,7 @@ void stats_row(void *ctx, int row, amiga_row_t *r) {
     const bool hd = icon_hd && y >= 1 && y < 1 + ICON_H;
     const bool nt = note_on && y >= 0 && y < METER_H;
     if (!m && !fd && !hd && !nt) return;
-    uint16_t *d = to_direct(r);
-    if (!d) return;
+    uint16_t *const d = to_direct(r);
     if (nt) {
         int x = note_col;
         for (const char *s = note; *s && x + 6 < AMIGA_FB_W; s++, x += 6) {

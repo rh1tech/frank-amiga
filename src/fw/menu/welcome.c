@@ -120,7 +120,7 @@ static void facts(bool card) {
     text_draw_center(&font_small, GFX_W / 2, FACTS_Y + 40, "\xC2\xA9 2026 Mikhail Matveev, https://rh1.tech", RAMP_TEXT);
     text_level_max(15);
     /* the keys */
-    static const char *const keys[3][2] = {{"F11", "Files"}, {"F12", "Settings"}, {"Insert", "Help key"}};
+    static const char *const keys[3][2] = {{"F11", "Files"}, {"F12", "Settings"}, {"Win+H", "Help key"}};
     int w = 0;
     for (int i = 0; i < 3; i++)
         w += text_width(&font_bold, keys[i][0], -1) + 18 + 8 + text_width(&font_small, keys[i][1], -1) + (i < 2 ? 26 : 0);

@@ -4,7 +4,8 @@
 // keys arrive as HID usages, the mouse as counts, pads as FRANK_PAD_* bits.
 // The key table is the two-chip build's (dual/master/src/usb_amiga.c).
 //   F12  the settings, F11 the file browser (main.c opens them)
-//   Insert is the Help key, Menu the right Amiga key, GUI the Amiga keys
+//   Win+H is the Help key (no Insert on small keyboards), Menu the right
+//   Amiga key, GUI the Amiga keys
 //   pad 1 -> the joystick in port 2 (games), pad 2 -> port 1; d-pad or
 //   left stick, A (south) fire, B (east) the second button / CD32 blue
 //   with Config::CursorAsJoy the arrows are port 2's joystick, Right Ctrl fire
@@ -39,7 +40,6 @@ static void table_init(void) {
     A(0x32, 0x2B); A(0x33, 0x29); A(0x34, 0x2A); A(0x35, 0x00); A(0x36, 0x38);
     A(0x37, 0x39); A(0x38, 0x3A); A(0x39, 0x62);
     for (int i = 0; i < 10; i++) A(0x3A + i, 0x50 + i);  /* F1..F10 */
-    A(0x49, 0x5F);                                       /* Insert -> Help */
     A(0x47, 0x5B); A(0x53, 0x5A);                        /* Scroll/Num -> ( ) */
     A(0x4C, 0x46);                                       /* Delete */
     A(0x4F, 0x4E); A(0x50, 0x4F); A(0x51, 0x4D); A(0x52, 0x4C);
@@ -79,6 +79,7 @@ static uint16_t uiq[UIQ];
 static unsigned uiq_head, uiq_tail;
 static bool shift_l, shift_r;
 static bool gui_l, gui_r;              // Win: the hotkeys' modifier (input still the Amiga keys)
+static bool help_down;                 // H went down with Win: the Amiga has Help down
 static uint8_t kp_held[2];             // keypad keys down while KeyAsMouse (KP_*)
 static uint8_t ui_held[256 / 8];       // HID usages down while a menu is open
 
@@ -168,6 +169,14 @@ static void key_event(uint8_t hid, bool down) {
     if (down && hid == 0x45) { menu_req = INPUT_MENU_SETTINGS; return; }   // F12
     if (down && hid == 0x44) { menu_req = INPUT_MENU_FILES; return; }      // F11
     if (hid == 0x45 || hid == 0x44) return;
+    // Win+H: Help.  The Amiga keys Win put down go up first, so a program
+    // sees Help alone; H's release ends it, Win or no Win.
+    if (hid == 0x0B && (down ? (gui_l || gui_r) : help_down)) {
+        if (down) { amiga_hid(0xE3, false); amiga_hid(0xE7, false); }
+        help_down = down;
+        amiga_key(0x5F, down);
+        return;
+    }
     // Win+J: keyboard as joystick, Win+M: the keypad as mouse, Win+F2: warp.
     if ((hid == 0x0D || hid == 0x10 || hid == 0x3B) && (gui_l || gui_r)) {
         if (!down) return;
