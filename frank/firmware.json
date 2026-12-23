@@ -15,46 +15,51 @@
     "en": {
       "excerpt": "An Amiga 500, 500+, 600, 1200 or CD32.",
       "summary": "An Amiga 500, 500+, 600, 1200 or CD32. On FRANK Next, the second processor runs the Amiga's custom chips.",
+      "history": "The Amiga 500 of 1987 had better graphics and sound than anything at its price, and kept that lead for years. The Amiga 1200 followed in 1992 and the CD32 console in 1993. Commodore went bankrupt in 1994.",
       "highlights": [
-        "A500, A500+, A600, A1200 and CD32 models on one RP2350.",
-        "Two-chip mode on FRANK Next: the chipset runs on the second RP2350.",
-        "HDMI or DVI on every board, composite TV on M2; disks and CDs from the microSD card."
+        "Floppies (.adf, .ipf, .dms), hard disks (.hdf) and CD32 discs.",
+        "On FRANK Next, the second processor runs the custom chips.",
+        "HDMI on every board; also a TV on boards with composite output."
       ]
     },
     "ru": {
       "excerpt": "Amiga 500, 500+, 600, 1200 или CD32.",
       "summary": "Amiga 500, 500+, 600, 1200 или CD32. На FRANK Next второй процессор берёт на себя фирменные чипы «Амиги».",
+      "history": "Amiga 500 в 1987 году показывала и играла лучше всех в своей цене и держала это первенство годами. В 1992-м вышла Amiga 1200, в 1993-м — приставка CD32. В 1994 году Commodore обанкротилась.",
       "highlights": [
-        "Модели A500, A500+, A600, A1200 и CD32 на одном RP2350.",
-        "Двухкристальный режим на FRANK Next: чипсет работает на втором RP2350.",
-        "HDMI или DVI на любой плате, композитный выход на M2; диски и CD с карты microSD."
+        "Дискеты (.adf, .ipf, .dms), жёсткие диски (.hdf) и диски CD32.",
+        "На FRANK Next чипсет Amiga работает на втором процессоре.",
+        "HDMI на всех платах, а где есть композитный выход — и телевизор."
       ]
     },
     "uk": {
       "excerpt": "Amiga 500, 500+, 600, 1200 або CD32.",
       "summary": "Amiga 500, 500+, 600, 1200 або CD32. На FRANK Next другий процесор бере на себе фірмові чипи «Аміги».",
+      "history": "Amiga 500 1987 року показувала й грала краще за всіх у своїй ціні та тримала цю першість роками. 1992-го вийшла Amiga 1200, 1993-го — приставка CD32. 1994 року Commodore збанкрутувала.",
       "highlights": [
-        "Моделі A500, A500+, A600, A1200 і CD32 на одному RP2350.",
-        "Двокристальний режим на FRANK Next: чипсет працює на другому RP2350.",
-        "HDMI або DVI на будь-якій платі, композитний вихід на M2; диски й CD з картки microSD."
+        "Дискети (.adf, .ipf, .dms), жорсткі диски (.hdf) і диски CD32.",
+        "На FRANK Next чипсет Amiga працює на другому процесорі.",
+        "HDMI на всіх платах, а де є композитний вихід — і телевізор."
       ]
     },
     "be": {
       "excerpt": "Amiga 500, 500+, 600, 1200 або CD32.",
       "summary": "Amiga 500, 500+, 600, 1200 або CD32. На FRANK Next другі працэсар бярэ на сябе фірмовыя чыпы «Амігі».",
+      "history": "Amiga 500 у 1987 годзе паказвала і грала лепш за ўсіх у сваёй цане і трымала гэта першынство гадамі. У 1992-м выйшла Amiga 1200, у 1993-м — прыстаўка CD32. У 1994 годзе Commodore збанкрутавала.",
       "highlights": [
-        "Мадэлі A500, A500+, A600, A1200 і CD32 на адным RP2350.",
-        "Двухкрышталёвы рэжым на FRANK Next: чыпсэт працуе на другім RP2350.",
-        "HDMI або DVI на любой плаце, кампазітны выхад на M2; дыскі і CD з карткі microSD."
+        "Дыскеты (.adf, .ipf, .dms), жорсткія дыскі (.hdf) і дыскі CD32.",
+        "На FRANK Next чыпсэт Amiga працуе на другім працэсары.",
+        "HDMI на ўсіх платах, а дзе ёсць кампазітны выхад — і тэлевізар."
       ]
     },
     "de": {
       "excerpt": "Ein Amiga 500, 500+, 600, 1200 oder CD32.",
       "summary": "Ein Amiga 500, 500+, 600, 1200 oder CD32. Auf FRANK Next übernimmt der zweite Prozessor die Custom-Chips des Amiga.",
+      "history": "Der Amiga 500 bot 1987 bessere Grafik und besseren Ton als alles andere zu seinem Preis und behielt diesen Vorsprung jahrelang. 1992 folgte der Amiga 1200, 1993 die Konsole CD32. 1994 war Commodore pleite.",
       "highlights": [
-        "A500, A500+, A600, A1200 und CD32 auf einem RP2350.",
-        "Zwei-Chip-Modus auf FRANK Next: der Chipsatz läuft auf dem zweiten RP2350.",
-        "HDMI oder DVI auf jeder Platine, Composite-TV auf M2; Disketten und CDs von der microSD-Karte."
+        "Disketten (.adf, .ipf, .dms), Festplatten (.hdf) und CD32-Scheiben.",
+        "Auf dem FRANK Next laufen die Spezialchips auf dem zweiten Prozessor.",
+        "HDMI auf jeder Platine; mit Composite-Ausgang auch der Fernseher."
       ]
     }
   },
