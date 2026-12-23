@@ -1,0 +1,74 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "frank-amiga",
+  "name": "frank-amiga",
+  "category": "computer",
+  "authors": [
+    "Mikhail Matveev"
+  ],
+  "psram": "required",
+  "audio": [
+    "I2S"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "An Amiga 500, 500+, 600, 1200 or CD32.",
+      "summary": "An Amiga 500, 500+, 600, 1200 or CD32. On FRANK Next, the second processor runs the Amiga's custom chips.",
+      "highlights": [
+        "A500, A500+, A600, A1200 and CD32 models on one RP2350.",
+        "Two-chip mode on FRANK Next: the chipset runs on the second RP2350.",
+        "HDMI or DVI on every board, composite TV on M2; disks and CDs from the microSD card."
+      ]
+    },
+    "ru": {
+      "excerpt": "Amiga 500, 500+, 600, 1200 или CD32.",
+      "summary": "Amiga 500, 500+, 600, 1200 или CD32. На FRANK Next второй процессор берёт на себя фирменные чипы «Амиги».",
+      "highlights": [
+        "Модели A500, A500+, A600, A1200 и CD32 на одном RP2350.",
+        "Двухкристальный режим на FRANK Next: чипсет работает на втором RP2350.",
+        "HDMI или DVI на любой плате, композитный выход на M2; диски и CD с карты microSD."
+      ]
+    },
+    "uk": {
+      "excerpt": "Amiga 500, 500+, 600, 1200 або CD32.",
+      "summary": "Amiga 500, 500+, 600, 1200 або CD32. На FRANK Next другий процесор бере на себе фірмові чипи «Аміги».",
+      "highlights": [
+        "Моделі A500, A500+, A600, A1200 і CD32 на одному RP2350.",
+        "Двокристальний режим на FRANK Next: чипсет працює на другому RP2350.",
+        "HDMI або DVI на будь-якій платі, композитний вихід на M2; диски й CD з картки microSD."
+      ]
+    },
+    "be": {
+      "excerpt": "Amiga 500, 500+, 600, 1200 або CD32.",
+      "summary": "Amiga 500, 500+, 600, 1200 або CD32. На FRANK Next другі працэсар бярэ на сябе фірмовыя чыпы «Амігі».",
+      "highlights": [
+        "Мадэлі A500, A500+, A600, A1200 і CD32 на адным RP2350.",
+        "Двухкрышталёвы рэжым на FRANK Next: чыпсэт працуе на другім RP2350.",
+        "HDMI або DVI на любой плаце, кампазітны выхад на M2; дыскі і CD з карткі microSD."
+      ]
+    },
+    "de": {
+      "excerpt": "Ein Amiga 500, 500+, 600, 1200 oder CD32.",
+      "summary": "Ein Amiga 500, 500+, 600, 1200 oder CD32. Auf FRANK Next übernimmt der zweite Prozessor die Custom-Chips des Amiga.",
+      "highlights": [
+        "A500, A500+, A600, A1200 und CD32 auf einem RP2350.",
+        "Zwei-Chip-Modus auf FRANK Next: der Chipsatz läuft auf dem zweiten RP2350.",
+        "HDMI oder DVI auf jeder Platine, Composite-TV auf M2; Disketten und CDs von der microSD-Karte."
+      ]
+    }
+  },
+  "screenshots": [
+    "screens/screen1.png",
+    "screens/screen2.png",
+    "screens/screen3.png",
+    "screens/screen4.png"
+  ],
+  "entries": [
+    {
+      "id": "frank-amiga",
+      "title": "Amiga (FRANK)",
+      "description": "Amiga emulator for FRANK: A500, A500+, A600, A1200 and CD32."
+    }
+  ]
+}
