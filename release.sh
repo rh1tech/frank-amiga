@@ -3,11 +3,11 @@
 # release.sh - build the release images of frank-amiga: ./release.sh [A.BB]
 #
 # 504 MHz only. Every stable frank-sdk board with a picture (M1 M2 NA NB FZ
-# FN Z0 PC AF OL), one chip, USB as the keyboard/mouse/pad host, in two
+# FN Z0 OP AF OL), one chip, USB as the keyboard/mouse/pad host, in two
 # outputs: hdmi (data islands: HDMI sound) and dvi (control periods only, for
 # older DVI monitors; the sound on the board's analog output). The scan-out
 # is the board's: HSTX on GPIO 12-19, PIO elsewhere (M1, Z0). Boards with a
-# VGA ladder (M1, M2, PC) find it at boot, in either image. And the two-chip
+# VGA ladder (M1, M2, OP) find it at boot, in either image. And the two-chip
 # build for FRANK Next: rev A (NA master + SL slave), rev B (NB + SB). And
 # composite (PAL or NTSC) on the M2's DAC ladder, an image of its own.
 #
@@ -59,8 +59,8 @@ mkdir -p "$RELEASE_DIR"
 
 # "BOARD OUTPUT": one chip at 504 MHz; "NEXT A|B": the two-chip pair.
 CONFIGS=()
-for b in M1 M2 NA NB FZ FN Z0 PC AF OL; do CONFIGS+=("$b hdmi"); done
-for b in M1 M2 NA NB FZ FN Z0 PC AF OL; do CONFIGS+=("$b dvi"); done
+for b in M1 M2 NA NB FZ FN Z0 OP AF OL; do CONFIGS+=("$b hdmi"); done
+for b in M1 M2 NA NB FZ FN Z0 OP AF OL; do CONFIGS+=("$b dvi"); done
 CONFIGS+=("M2 composite")                # composite PAL / NTSC on the M2's DAC ladder
 CONFIGS+=("NEXT A" "NEXT B")
 

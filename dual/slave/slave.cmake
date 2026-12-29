@@ -50,7 +50,7 @@ target_compile_definitions(frank-amiga-slave PRIVATE
     FRANK_ASM_CPU=1              # the instruction loop in Thumb-2 (src/cpu/m68k_loop.S)
     ${FRANK_EXTRA_DEFS}
     OMEGA_CPU_SLICE_SLOTS=8
-    RING_WORDS=6600u             # ~26 KB: core 1 fills it itself (host_link.c); 7000 before frank-sdk
+    RING_WORDS=6550u             # ~26 KB: core 1 fills it itself (host_link.c); 7000 before frank-sdk
     PICO_CORE1_STACK_SIZE=0x1000 # core 1: all of SCRATCH_X (multicore_launch_core1)
     FRANK_CORE1_STACK=256        # frank_launch_core1()'s, never used here
 )

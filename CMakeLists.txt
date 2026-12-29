@@ -7,7 +7,7 @@
 # ./build.sh [BOARD] [cmake options]
 #
 # One chip: every frank-sdk board with a picture and 8 MB of PSRAM
-# (M1 M2 NA NB FZ FN Z0 PC OL AF), at 504 MHz only. The emulation
+# (M1 M2 NA NB FZ FN Z0 OP OL AF), at 504 MHz only. The emulation
 # core is pico-amiga's (src/amiga, Musashi in src/musashi: drewpo28/pico-amiga,
 # GPL-3.0), the board code frank-sdk's (the frank-sdk submodule): clocks,
 # PSRAM, the console, recovery, the microSD, USB, PS/2, NES pads, the analog
@@ -21,7 +21,7 @@
 #
 cmake_minimum_required(VERSION 3.19)
 
-set(AMIGA_BOARDS M1 M2 NA NB FZ FN Z0 PC OL AF)
+set(AMIGA_BOARDS M1 M2 NA NB FZ FN Z0 OP OL AF)
 set(FRANK_BOARD "M2" CACHE STRING "Board: ${AMIGA_BOARDS}")
 string(TOUPPER "${FRANK_BOARD}" FRANK_BOARD)
 if(FRANK_BOARD STREQUAL "NX")
@@ -32,8 +32,8 @@ if(NOT FRANK_BOARD IN_LIST AMIGA_BOARDS)
 endif()
 
 # The USB ports (frank-c64's). Where the native port is the only USB host
-# (M1, M2, PC, NA, NB, TW, OL) it stays the keyboard/gamepad host: no console
-# on M1/M2/PC (their UART0 pins are the PS/2 mouse's), the UART on NA/NB/TW/OL.
+# (M1, M2, OP, NA, NB, TW, OL) it stays the keyboard/gamepad host: no console
+# on M1/M2/OP (their UART0 pins are the PS/2 mouse's), the UART on NA/NB/TW/OL.
 # A bench build takes -DFRANK_CONSOLE=usb (build.sh's default): the native
 # port is then the console, PS/2 and NES pads the input. The Z0 hosts on both
 # its sockets, native and PIO-USB: PIO-USB's code in SRAM (~18 KB) fits beside
@@ -41,13 +41,13 @@ endif()
 # below). FN, FZ, AF keep the SDK's choice: the console on the native port,
 # the host on PIO-USB.
 if(NOT DEFINED FRANK_CONSOLE)
-    if(FRANK_BOARD MATCHES "^(M1|M2|PC|Z0)$")
+    if(FRANK_BOARD MATCHES "^(M1|M2|OP|Z0)$")
         set(FRANK_CONSOLE none CACHE STRING "Console: usb, uart or none")
     elseif(FRANK_BOARD MATCHES "^(NA|NB|TW|OL)$")
         set(FRANK_CONSOLE uart CACHE STRING "Console: usb, uart or none")
     endif()
 endif()
-if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|PC|Z0|NA|NB|TW|OL)$")
+if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|OP|Z0|NA|NB|TW|OL)$")
     if(FRANK_CONSOLE STREQUAL "usb")
         set(FRANK_USB_HOST none CACHE STRING "USB host: native, pio or none")
     elseif(FRANK_BOARD STREQUAL "Z0")

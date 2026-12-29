@@ -29,7 +29,7 @@ void ahid_task(void) {
     uint8_t b;
     if (frank_input_mouse(&dx, &dy, &wh, &b)) {
         mdx += (int16_t)dx;
-        mdy += (int16_t)dy;
+        mdy -= (int16_t)dy;      /* frank-sdk: up is +, the Amiga: down */
         mwheel += (int8_t)wh;
         mbuttons = b;
         mouse_moved = 1;

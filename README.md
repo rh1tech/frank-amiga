@@ -35,7 +35,7 @@ Screenshots are from a FRANK PGA (M2) through a capture card.
 
 | | One chip (`src/`) | Two chips (`dual/`) |
 |---|---|---|
-| Boards | every frank-sdk board with a picture and 8 MB PSRAM: M2 (FRANK M2 / PGA / MegaFRANK / miniFRANK, Murmulator 2.0), M1 (Murmulator 1.x + Pico 2), PC (Olimex PICO-PC + Pico 2), Z0 (Waveshare RP2350-PiZero), FZ (FRANK Z0), FN (FRANK Nano), OL (Olimex RP2350pc), AF (Adafruit Fruit Jam), and the FRANK Next master halves NA / NB on their own | FRANK Next: rev A (NA master + SL slave), rev B (NB + SB) |
+| Boards | every frank-sdk board with a picture and 8 MB PSRAM: M2 (FRANK M2 / PGA / MegaFRANK / miniFRANK, Murmulator 2.0), M1 (Murmulator 1.x + Pico 2), OP (Olimex PICO-PC + Pico 2), Z0 (Waveshare RP2350-PiZero), FZ (FRANK Z0), FN (FRANK Nano), OL (Olimex RP2350pc), AF (Adafruit Fruit Jam), and the FRANK Next master halves NA / NB on their own | FRANK Next: rev A (NA master + SL slave), rev B (NB + SB) |
 | Core | [pico-amiga](https://github.com/drewpo28/pico-amiga) by Drew: Musashi 68000 / 68EC020, chipset run in line slices | [Omega](https://github.com/h5n1xp/Omega) by Matt Parsons, via [rp2350-amiga](https://github.com/fboldog/rp2350-amiga) by fboldog: CPU and chipset on the slave, slot by slot; Denise on the master |
 | Machines | A500, A500+, A600, A1200, CD32 | A500, A1200 |
 | Disks | ADF, DMS, IPF, SCP, `.m3u` sets, HDF, WHDLoad `.lha` (A600 / A1200), CD32 `.iso` / `.cue` | ADF, IPF, SCP (with Copylock timing), HDF |
@@ -59,7 +59,7 @@ frank-amiga-next_<na|nb>_master_504_<version>.uf2    two chips: the master half
 frank-amiga-next_<sl|sb>_slave_504_<version>.uf2     two chips: the slave half
 ```
 
-`<board>` is the frank-sdk board name in lower case (`m2`, `m1`, `pc`, `z0`,
+`<board>` is the frank-sdk board name in lower case (`m2`, `m1`, `op`, `z0`,
 `fz`, `fn`, `ol`, `af`, `na`, `nb`). Hold BOOTSEL while plugging the board in
 and copy the UF2 onto the drive that appears (or `picotool load -x`). All
 images run at 504 MHz; the release images take USB keyboards, mice and pads on

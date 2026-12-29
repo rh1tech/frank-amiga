@@ -1,6 +1,6 @@
 #!/bin/bash
 # frank-amiga — build for one board: ./build.sh [BOARD] [hid] [cmake options...]
-#   BOARD: M1 M2 NA NB FZ FN Z0 PC OL AF (one chip, pico-amiga's core); default M2
+#   BOARD: M1 M2 NA NB FZ FN Z0 OP OL AF (one chip, pico-amiga's core); default M2
 #          C2: the two-chip build of dual/ on FRANK Next rev A (NA master + SL slave),
 #          C2B: on rev B (NB + SB); SL / SB: one slave
 #   default: the bench build, the USB CDC console on the native USB (~BOOT~,
